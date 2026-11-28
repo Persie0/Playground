@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  statuses: write
 
 concurrency:
   group: astar-single-scene-public
@@ -23,6 +24,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
+      - name: Checkout public CI helper
+        id: public_ci
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: public-ci
+          persist-credentials: false
+
+      - name: Report render pending
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_RESULT: queued
+        run: bash public-ci/.github/scripts/astar/status-state.sh
+
+      - name: Test public CI status reporter
+        run: bash public-ci/.github/scripts/astar/test_status.sh
+
       - name: Checkout pinned private source (read only)
         uses: actions/checkout@v4
         with:
@@ -165,3 +184,11 @@ jobs:
             ${{ runner.temp }}/astar-output/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0
+
+      - name: Report final render status
+        if: ${{ always() && steps.public_ci.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_RESULT: ${{ job.status }}
+        run: bash public-ci/.github/scripts/astar/status-state.sh
