@@ -1,0 +1,117 @@
+name: Toothfairy Android parity UI validation
+on:
+  push:
+    branches: [toothfairy-native-parity-ci]
+    paths:
+      - '.github/workflows/toothfairy-native-android-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  android-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/Toothfairy
+          ref: 8e90618b2f36d0bf6d04f24663f0ed3a433c3d75
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-source
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Build APK, unit tests and instrumentation APK
+        working-directory: private-source/kotlin
+        run: |
+          set -euo pipefail
+          if gradle --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest >"$RUNNER_TEMP/toothfairy-compiler.log" 2>&1; then
+            echo 'Application, unit test task and instrumentation APK passed.'
+          else
+            echo 'Build failed; private diagnostics withheld.'
+            exit 1
+          fi
+      - name: Verify packaged offline dialogue
+        working-directory: private-source/kotlin
+        run: |
+          python3 - <<'PY'
+          import zipfile,json
+          with zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk") as z:
+              for lang in ("en","de"):
+                  catalog=json.loads(z.read("assets/PreviewDialogue/"+lang+".json"))
+                  assert len(catalog["lines"])==68
+                  for line in catalog["lines"]:
+                      prefix="assets/PreviewVoice/"+lang+"/"+line["id"]
+                      info=z.getinfo(prefix+".wav")
+                      assert info.file_size>44 and info.compress_type==zipfile.ZIP_STORED
+                      assert z.getinfo(prefix+"_visemes.json").file_size>0
+          print("136 uncompressed playable WAV clips and timing resources verified.")
+          PY
+      - name: Prepare emulator
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install 'system-images;android-33;google_apis;x86_64' 'emulator' >"$RUNNER_TEMP/toothfairy-emulator-setup.log" 2>&1
+          echo no | "${ANDROID_HOME}/cmdline-tools/latest/bin/avdmanager" create avd --force --name fairy-parity --package 'system-images;android-33;google_apis;x86_64' --device pixel_6
+      - name: Execute UI tests on Android emulator
+        working-directory: private-source/kotlin
+        run: |
+          set -euo pipefail
+          emulator="${ANDROID_HOME}/emulator/emulator"
+          "$emulator" -avd fairy-parity -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-front emulated -camera-back emulated >"$RUNNER_TEMP/toothfairy-emulator.log" 2>&1 &
+          pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
+          timeout 600 adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 5
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          for key in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$key" 0; done
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          app=app.persie0.toothfairy.nativepreview
+          adb shell pm clear "$app"
+          adb shell pm grant "$app" android.permission.CAMERA
+          adb shell am instrument -w -r "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/toothfairy-ui-tests.log" 2>&1 || true
+          mkdir -p "$RUNNER_TEMP/toothfairy-private-screens"
+          for name in home prepare ring call ended; do
+            adb exec-out run-as "$app" cat "files/parity-$name.png" >"$RUNNER_TEMP/toothfairy-private-screens/$name.png" 2>/dev/null || rm -f "$RUNNER_TEMP/toothfairy-private-screens/$name.png"
+          done
+          grep -Eq 'OK \(4 tests\)' "$RUNNER_TEMP/toothfairy-ui-tests.log"
+          if grep -q 'FAILURES!!!' "$RUNNER_TEMP/toothfairy-ui-tests.log"; then exit 1; fi
+          echo 'All four Compose emulator tests passed.'
+      - name: Save private diagnostics and screenshots
+        if: always()
+        env:
+          PRIVATE_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,re,json,base64,urllib.request
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          run=os.environ["GITHUB_RUN_ID"]
+          files={}
+          compiler=root/"toothfairy-compiler.log"
+          if compiler.exists():
+              lines=[s.strip()[:800] for s in compiler.read_text(errors="replace").splitlines() if re.search(r"(^e: |^FAILURE:|^error:)",s)]
+              if lines: files["android-compiler.txt"]="\n".join(lines[:100]).encode()
+          tests=root/"toothfairy-ui-tests.log"
+          if tests.exists(): files["android-ui-tests.txt"]=tests.read_bytes()[:100000]
+          for f in (root/"toothfairy-private-screens").glob("*.png"):
+              data=f.read_bytes()
+              if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data)<5_000_000: files["android-"+f.name]=data
+          for name,data in files.items():
+              path="ci-diagnostics/"+run+"-"+name
+              payload=json.dumps({"message":"Record private Toothfairy emulator evidence","branch":"ci/native-parity-diagnostics","content":base64.b64encode(data).decode()}).encode()
+              req=urllib.request.Request("https://api.github.com/repos/Persie0/Toothfairy/contents/"+path,data=payload,method="PUT",headers={"Authorization":"Bearer "+os.environ["PRIVATE_TOKEN"],"Accept":"application/vnd.github+json","Content-Type":"application/json"})
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as res: print("Private evidence stored:",res.status)
+              except Exception: print("Private evidence transfer failed."); raise SystemExit(1)
+          PY
