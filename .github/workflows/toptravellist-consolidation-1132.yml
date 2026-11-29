@@ -1,0 +1,79 @@
+name: TopTravelList consolidation 1132
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1132.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconcile US and Canada grouped discovery backlog
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 24); do
+            git fetch origin main
+            git merge --ff-only origin/main
+            if test -f methodology/reviews/worldwide-consolidation-pass-1131.md; then break; fi
+            sleep 10
+          done
+          test -f methodology/reviews/worldwide-consolidation-pass-1131.md
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, re
+          from pathlib import Path
+          import yaml
+          groups=json.loads("[{\"prefix\":\"- [ ] US: Canyon de Chelly\",\"c\":\"US\",\"slugs\":[\"canyon-de-chelly\",\"antelope-canyon-x\"],\"note\":\"Both separately rated; no new record.\"},{\"prefix\":\"- [ ] US further park review:\",\"c\":\"US\",\"slugs\":[\"valles-caldera\",\"biscayne\",\"chiricahua\",\"congaree\",\"cuyahoga-valley\",\"gates-of-the-arctic\",\"gateway-arch\",\"guadalupe-mountains\",\"hot-springs\",\"indiana-dunes\",\"isle-royale\",\"kobuk-valley\",\"lake-clark\",\"new-river-gorge\",\"pinnacles\",\"shenandoah\",\"theodore-roosevelt\",\"voyageurs\"],\"note\":\"All 18 named park/preserve units represented. Chiricahua designation verified against Public Law 119-133 and NPS management page.\"},{\"prefix\":\"- [ ] CA: Churchill wildlife experiences\",\"c\":\"CA\",\"slugs\":[\"churchill-polar-bears\",\"churchill-belugas\",\"churchill-aurora\",\"wapusk-national-park\",\"fundy-trail-park\",\"fundy-national-park\",\"hopewell-rocks-provincial-park\",\"cape-chignecto\",\"grand-manan-whales\",\"burntcoat-head\",\"cape-split\"],\"note\":\"Churchill wildlife outside Wapusk explicitly independent in individual rationale; Fundy coastline and wildlife represented by named component sites. No broad aggregate duplicate.\"},{\"prefix\":\"- [ ] CA further park review:\",\"c\":\"CA\",\"slugs\":[\"mealy-mountains\",\"aulavik\",\"elk-island\",\"forillon\",\"georgian-bay-islands\",\"glacier-national-park-bc\",\"grasslands-national-park\",\"gulf-islands\",\"keji\",\"kouchibouguac\",\"la-mauricie\",\"mount-revelstoke\",\"naatsihchoh\",\"point-pelee\",\"prince-albert-national-park\",\"pei-national-park\",\"pukaskwa\",\"qausuittuq\",\"riding-mountain\",\"terra-nova\",\"thaidene-nene\",\"tuktut-nogait\",\"ukkusiksalik\"],\"note\":\"All 23 named park/reserve units represented; canonical aliases mapped.\"}]")
+          backlog=Path('methodology/missing-sights-backlog.md')
+          lines=backlog.read_text().splitlines()
+          before=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+          assert before>=4
+          report=['# North American grouped discovery backlog reconciliation — pass 1132', '', '2026-11-29. Scope: named candidates in four historical backlog groups only; no blanket national park or attraction completeness claim. Existing scores preserved. Representative coordinates are not independently resurveyed.', '', 'Sources: [NPS system inventory](https://www.nps.gov/aboutus/national-park-system.htm), [Chiricahua management](https://www.nps.gov/chir/learn/management/index.htm), [Public Law 119-133](https://www.govinfo.gov/content/pkg/PLAW-119publ133/html/PLAW-119publ133.htm), [Parks Canada directory](https://parks.canada.ca/pn-np).', '']
+          for g in groups:
+              hits=[i for i,line in enumerate(lines) if line.startswith(g['prefix'])]
+              assert len(hits)==1, g['prefix']
+              report.extend([f"## {g['c']} — {g['note']}", '', '| Current canonical record | Overall /100 | Representative coordinates |', '| --- | ---: | --- |'])
+              c=g['c']
+              ranks=Path(f'countries/{c}/sights.md').read_text()
+              for slug in g['slugs']:
+                  p=Path(f'countries/{c}/sights/{slug}.yaml')
+                  x=yaml.safe_load(p.read_text())
+                  assert f'(sights/{slug}.yaml)' in ranks
+                  v=[x['scores'][k] for k in ['impact','uniqueness','significance','experience','depth']]
+                  score=sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1]))
+                  assert all(isinstance(a,(float,int)) for a in v)
+                  loc=x['location']
+                  report.append(f"| [{x['name']}](../../{p}) | {score:.2f} | {loc['latitude']}, {loc['longitude']} |")
+              report.append('')
+              i=hits[0]
+              lines[i]=lines[i].replace('- [ ]','- [x]',1)+' — Reconciled to current records in [pass 1132](reviews/worldwide-consolidation-pass-1132.md). '+g['note']
+          after=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+          assert before-after==4
+          report.extend(['## Scope exclusions and remaining work', '', 'The existing Churchill review explicitly distinguishes seasonal tundra vehicle viewing outside Wapusk from the park maternity-den habitat. Current access limitations are not a scoring deduction. Fundy is covered by its individual named coastal components; an umbrella record is not restored merely because the old checklist used a regional name.', '', f'{before} grouped unchecked entries before this reconciliation; {after} after. No attraction added, no existing score changed, and no unrestricted access or guaranteed wildlife sightings assumed. Further grouped discovery and historical score neutrality reviews remain open.'])
+          out=Path('methodology/reviews/worldwide-consolidation-pass-1132.md')
+          assert not out.exists()
+          out.write_text('\n'.join(report)+'\n')
+          backlog.write_text('\n'.join(lines)+'\n')
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add methodology/missing-sights-backlog.md methodology/reviews/worldwide-consolidation-pass-1132.md
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Close four reconciled US and Canada attraction backlog groups'
+          git push origin HEAD:refs/heads/main
