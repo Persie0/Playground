@@ -1,0 +1,197 @@
+name: TopTravelList consolidation 1134
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1134.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Recover prior register and backlog updates and integrate two distinct experiences
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge --ff-only origin/main
+          test -f methodology/reviews/worldwide-consolidation-pass-1130.md
+          pip install -r requirements.txt
+          python - <<'PY'
+          from pathlib import Path
+          if not Path('methodology/reviews/worldwide-consolidation-pass-1131.md').exists():
+              import json, re, subprocess
+              from pathlib import Path
+              import yaml
+              base='6c12f01d467cc6e88d8106004e06f9a98f6709fd'
+              paths=subprocess.check_output(['git','diff','--name-only','--diff-filter=A',base,'b6b84addc07e54daf6044ca8eb866445d69ec11b'],text=True).splitlines()
+              paths=[p for p in paths if re.fullmatch(r'countries/[A-Z]{2}/sights/[^/]+\.yaml',p)]
+              assert len(paths)==59, f'Expected 59 priority additions; got {len(paths)}'
+              assert len(set(paths))==59
+              for p in paths:
+                  record=yaml.safe_load(Path(p).read_text())
+                  assert all(isinstance(record['scores'][k],(float,int)) for k in ['impact','uniqueness','significance','experience','depth']), p
+              groups=json.loads("{\"1099\":\"EC PE VE\",\"1100\":\"BO BR GY SR\",\"1101\":\"AR CL UY PY\",\"1102\":\"FK GS GF AW\",\"1103\":\"CW BQ SX MF\",\"1104\":\"AI BL AG KN\",\"1105\":\"MS GP DM MQ\",\"1106\":\"LC VC BB GD\",\"1107\":\"TT VG VI PR\",\"1108\":\"DO HT JM CU\",\"1109\":\"BS TC KY GL\",\"1110\":\"GB IE GG JE\",\"1111\":\"IM PM BV TK\",\"1112\":\"SA AE QA BH\",\"1113\":\"OM YE KW IQ\",\"1114\":\"JO IL PS LB SY\",\"1115\":\"IR AF PK IN\",\"1116\":\"BD BT LK MV NP\"}")
+              new=json.loads("[\"EC\",\"PE\",\"VE\",\"BO\",\"BR\",\"GY\",\"SR\",\"AR\",\"CL\",\"UY\",\"PY\",\"GF\",\"AW\",\"CW\",\"BQ\",\"SX\",\"MF\",\"AI\",\"BL\",\"AG\",\"KN\",\"MS\",\"GP\",\"DM\",\"MQ\",\"LC\",\"VC\",\"BB\",\"GD\",\"TT\",\"VG\",\"VI\",\"PR\",\"DO\",\"HT\",\"JM\",\"CU\",\"BS\",\"TC\",\"KY\",\"GB\",\"IE\",\"GG\",\"JE\",\"IM\",\"PM\",\"BV\",\"TK\",\"SA\",\"AE\",\"QA\",\"BH\",\"OM\",\"YE\",\"KW\",\"IQ\",\"JO\",\"IL\",\"PS\",\"LB\",\"SY\",\"IR\",\"AF\",\"PK\",\"IN\",\"BD\",\"BT\",\"LK\",\"MV\",\"NP\"]")
+              registry=Path('methodology/reviews/major-omission-screening.md')
+              old=registry.read_text()
+              assert '## Pass 1131 —' not in old
+              assert 'Fresh screened count 180/250' in old
+              all_codes={p.name for p in Path('countries').iterdir() if p.is_dir() and re.fullmatch('[A-Z]{2}',p.name)}
+              assert len(all_codes)==250 and len(set(new))==70 and set(new)<=all_codes
+              for n,codes in groups.items():
+                  assert Path(f'methodology/reviews/worldwide-major-omission-pass-{n}.md').is_file()
+              for code in new:
+                  assert not re.search(r'^\\| '+code+r' |^- '+code+r'(?=[:, ])', old, re.M), f'Previously registered country prefix: {code}'
+              registry.write_text(old.rstrip()+'\n'+"\n\n## Pass 1131 — Worldwide short-screen register reconciliation\n\nAll 250 registered geographies now have a canonical short-screen reference: 180 previously recorded, plus 70 distinct additional geographies from the 18 reports below. The three repeat reviews (FK, GS, GL) are explicitly not counted again. The 59 tracked major-omission candidates have published YAML records, checked against the integration commits; this is not an assertion that all heritage components or attractions are represented. Historical scores remain unchanged in this documentation pass.\n\n| Newly registered codes | Previously registered follow-up | Screening report | Outcome and remaining scope |\n| --- | --- | --- | --- |\n| EC, PE, VE | — | [1099](worldwide-major-omission-pass-1099.md) | Three priorities integrated in 1126; Los Roques specialist scope remains optional. |\n| BO, BR, GY, SR | — | [1100](worldwide-major-omission-pass-1100.md) | Two Brazilian trails integrated in 1126; tentative and serial boundaries not exhaustive. |\n| AR, CL, UY, PY | — | [1101](worldwide-major-omission-pass-1101.md) | Two priorities integrated in 1129; Cerro Otto remains optional. |\n| GF, AW | FK, GS | [1102](worldwide-major-omission-pass-1102.md) | Three priorities integrated across 1124 and 1129; FK and GS already counted in 1065. |\n| CW, BQ, SX, MF | — | [1103](worldwide-major-omission-pass-1103.md) | Two priorities integrated across 1124 and 1129; optional aquarium discovery remains. |\n| AI, BL, AG, KN | — | [1104](worldwide-major-omission-pass-1104.md) | No mandatory new candidate; optional Wingfield rainforest route. |\n| MS, GP, DM, MQ | — | [1105](worldwide-major-omission-pass-1105.md) | No mandatory addition; optional named canyoning routes remain. |\n| LC, VC, BB, GD | — | [1106](worldwide-major-omission-pass-1106.md) | Two Saint Lucia priorities integrated in 1130; Barbados industrial heritage component scope remains open. |\n| TT, VG, VI, PR | — | [1107](worldwide-major-omission-pass-1107.md) | No mandatory addition; two Puerto Rico optional discoveries. |\n| DO, HT, JM, CU | — | [1108](worldwide-major-omission-pass-1108.md) | No mandatory addition; optional Cuban, Dominican and Jamaican discoveries and Saut-d'Eau overlap check remain. |\n| BS, TC, KY | GL | [1109](worldwide-major-omission-pass-1109.md) | Four Greenland additions integrated in 1122; GL already counted in 1065; optional Bahamas and Turks and Caicos discoveries. |\n| GB, IE, GG, JE | — | [1110](worldwide-major-omission-pass-1110.md) | Five priorities integrated in 1124 and 1128; optional London Eye and Jersey tidal walk. |\n| IM, PM, BV, TK | — | [1111](worldwide-major-omission-pass-1111.md) | Two priorities integrated in 1128; optional Manx cultural discovery. |\n| SA, AE, QA, BH | — | [1112](worldwide-major-omission-pass-1112.md) | Four priorities integrated in 1123, 1127 and 1128. |\n| OM, YE, KW, IQ | — | [1113](worldwide-major-omission-pass-1113.md) | Six priorities integrated in 1121, 1122, 1127 and 1130; additional Yemen tentative scopes remain unresolved. |\n| JO, IL, PS, LB, SY | — | [1114](worldwide-major-omission-pass-1114.md) | Five priorities integrated in 1123 and 1127; Jerusalem registry and tentative components remain open. |\n| IR, AF, PK, IN | — | [1115](worldwide-major-omission-pass-1115.md) | Eight scored and five Indian heritage priorities integrated in 1117, 1121, 1122, 1125 and 1130; additional Indian/Iranian heritage scope checks remain. |\n| BD, BT, LK, MV, NP | — | [1116](worldwide-major-omission-pass-1116.md) | Six priorities integrated in 1117 and 1125; exact tentative and serial component reconciliation remains open. |\n\nThe separate [historical reconciliation](worldwide-draft-reconciliation-1046.md) recorded 63 resolved historic path differences and 1,499 structured deferred rows (1,498 rated, one canonicalized, zero missing at that snapshot). This prior audit is not a new scan of every historical ref. The [missing-sights discovery backlog](../missing-sights-backlog.md) contains grouped unchecked entries, not a count of missing records. Continue individual scope checks and recover any genuinely absent candidates, along with explicit historic accessibility/safety rating penalties. No additional closure or safety penalties are appropriate.\n")
+              report=Path('methodology/reviews/worldwide-consolidation-pass-1131.md')
+              assert not report.exists()
+              report.write_text('# Consolidation pass 1131\n\n59 newly added sight YAML paths since pass 1116 checked for existence, unique paths and numeric core ratings. 70 additional distinct geography codes indexed in canonical register, with 3 repeated geographies excluded. All 250 short-screen references accounted for; exact heritage boundaries, optional discovery candidates, historical score neutrality and refreshed draft inventory remain outstanding. No rating changes.\n\n## Published priority paths\n\n'+'\n'.join('- [`'+p+'`](../../'+p+')' for p in sorted(paths))+'\n')
+              
+          if not Path('methodology/reviews/worldwide-consolidation-pass-1132.md').exists():
+              import json, re
+              from pathlib import Path
+              import yaml
+              groups=json.loads("[{\"prefix\":\"- [ ] US: Canyon de Chelly\",\"c\":\"US\",\"slugs\":[\"canyon-de-chelly\",\"antelope-canyon-x\"],\"note\":\"Both separately rated; no new record.\"},{\"prefix\":\"- [ ] US further park review:\",\"c\":\"US\",\"slugs\":[\"valles-caldera\",\"biscayne\",\"chiricahua\",\"congaree\",\"cuyahoga-valley\",\"gates-of-the-arctic\",\"gateway-arch\",\"guadalupe-mountains\",\"hot-springs\",\"indiana-dunes\",\"isle-royale\",\"kobuk-valley\",\"lake-clark\",\"new-river-gorge\",\"pinnacles\",\"shenandoah\",\"theodore-roosevelt\",\"voyageurs\"],\"note\":\"All 18 named park/preserve units represented. Chiricahua designation verified against Public Law 119-133 and NPS management page.\"},{\"prefix\":\"- [ ] CA: Churchill wildlife experiences\",\"c\":\"CA\",\"slugs\":[\"churchill-polar-bears\",\"churchill-belugas\",\"churchill-aurora\",\"wapusk-national-park\",\"fundy-trail-park\",\"fundy-national-park\",\"hopewell-rocks-provincial-park\",\"cape-chignecto\",\"grand-manan-whales\",\"burntcoat-head\",\"cape-split\"],\"note\":\"Churchill wildlife outside Wapusk explicitly independent in individual rationale; Fundy coastline and wildlife represented by named component sites. No broad aggregate duplicate.\"},{\"prefix\":\"- [ ] CA further park review:\",\"c\":\"CA\",\"slugs\":[\"mealy-mountains\",\"aulavik\",\"elk-island\",\"forillon\",\"georgian-bay-islands\",\"glacier-national-park-bc\",\"grasslands-national-park\",\"gulf-islands\",\"keji\",\"kouchibouguac\",\"la-mauricie\",\"mount-revelstoke\",\"naatsihchoh\",\"point-pelee\",\"prince-albert-national-park\",\"pei-national-park\",\"pukaskwa\",\"qausuittuq\",\"riding-mountain\",\"terra-nova\",\"thaidene-nene\",\"tuktut-nogait\",\"ukkusiksalik\"],\"note\":\"All 23 named park/reserve units represented; canonical aliases mapped.\"}]")
+              backlog=Path('methodology/missing-sights-backlog.md')
+              lines=backlog.read_text().splitlines()
+              before=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+              assert before>=4
+              report=['# North American grouped discovery backlog reconciliation — pass 1132', '', '2026-11-29. Scope: named candidates in four historical backlog groups only; no blanket national park or attraction completeness claim. Existing scores preserved. Representative coordinates are not independently resurveyed.', '', 'Sources: [NPS system inventory](https://www.nps.gov/aboutus/national-park-system.htm), [Chiricahua management](https://www.nps.gov/chir/learn/management/index.htm), [Public Law 119-133](https://www.govinfo.gov/content/pkg/PLAW-119publ133/html/PLAW-119publ133.htm), [Parks Canada directory](https://parks.canada.ca/pn-np).', '']
+              for g in groups:
+                  hits=[i for i,line in enumerate(lines) if line.startswith(g['prefix'])]
+                  assert len(hits)==1, g['prefix']
+                  report.extend([f"## {g['c']} — {g['note']}", '', '| Current canonical record | Overall /100 | Representative coordinates |', '| --- | ---: | --- |'])
+                  c=g['c']
+                  ranks=Path(f'countries/{c}/sights.md').read_text()
+                  for slug in g['slugs']:
+                      p=Path(f'countries/{c}/sights/{slug}.yaml')
+                      x=yaml.safe_load(p.read_text())
+                      assert f'(sights/{slug}.yaml)' in ranks
+                      v=[x['scores'][k] for k in ['impact','uniqueness','significance','experience','depth']]
+                      score=sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1]))
+                      assert all(isinstance(a,(float,int)) for a in v)
+                      loc=x['location']
+                      report.append(f"| [{x['name']}](../../{p}) | {score:.2f} | {loc['latitude']}, {loc['longitude']} |")
+                  report.append('')
+                  i=hits[0]
+                  lines[i]=lines[i].replace('- [ ]','- [x]',1)+' — Reconciled to current records in [pass 1132](reviews/worldwide-consolidation-pass-1132.md). '+g['note']
+              after=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+              assert before-after==4
+              report.extend(['## Scope exclusions and remaining work', '', 'The existing Churchill review explicitly distinguishes seasonal tundra vehicle viewing outside Wapusk from the park maternity-den habitat. Current access limitations are not a scoring deduction. Fundy is covered by its individual named coastal components; an umbrella record is not restored merely because the old checklist used a regional name.', '', f'{before} grouped unchecked entries before this reconciliation; {after} after. No attraction added, no existing score changed, and no unrestricted access or guaranteed wildlife sightings assumed. Further grouped discovery and historical score neutrality reviews remain open.'])
+              out=Path('methodology/reviews/worldwide-consolidation-pass-1132.md')
+              assert not out.exists()
+              out.write_text('\n'.join(report)+'\n')
+              backlog.write_text('\n'.join(lines)+'\n')
+          if not Path('methodology/reviews/worldwide-consolidation-pass-1133.md').exists():
+              import json, re
+              from pathlib import Path
+              import yaml
+              groups=json.loads("[{\"prefix\":\"- [ ] AU: Umpherston\",\"c\":\"AU\",\"slugs\":[\"umpherston-sinkhole-balumbul\",\"wineglass-bay-lookout\"],\"note\":\"Both specifically named attractions are separately ranked. Freycinet includes the broader bay and peninsula, while the lookout is a named walk; do not add another duplicate.\"},{\"prefix\":\"- [ ] NZ: Bay of Islands\",\"c\":\"NZ\",\"slugs\":[\"bay-of-islands\",\"mokoia-island\",\"polynesian-spa\",\"kaituna-rafting\",\"rotorua-canopy-tours\",\"mount-ngongotaha-scenic-reserve\",\"te-whanganui-o-hei-marine-reserve\"],\"note\":\"All seven named attractions present. Cathedral Cove review explicitly excludes the entire marine reserve; the reserve record represents snorkelling and diving.\"},{\"prefix\":\"- [ ] AS: National Park of American Samoa\",\"c\":\"AS\",\"slugs\":[\"national-park-of-american-samoa\",\"ofu-beach\",\"mount-alava\"],\"note\":\"Park-wide record and both named component experiences present; no restoration of duplicate umbrella or component records.\"},{\"prefix\":\"- [ ] ZA: Knysna experiences\",\"c\":\"ZA\",\"slugs\":[\"knysna-heads\",\"knysna-oyster-festival\",\"sani-pass-mountain-road\",\"hermanus-boat-whale-watching\",\"hermanus-cliff-path\"],\"note\":\"Named Knysna attractions, South African Sani Pass road, separate boat and shore whale watching records present. Broad Knysna wording is not evidence of a specific further missing attraction.\"}]")
+              backlog=Path('methodology/missing-sights-backlog.md')
+              lines=backlog.read_text().splitlines()
+              before=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+              assert before>=4
+              report=['# Oceania and southern Africa grouped discovery backlog reconciliation — pass 1133', '', '2026-11-29. Scope: named candidates in four historical backlog groups only; no blanket national park or attraction completeness claim. Existing scores preserved. Representative coordinates are not independently resurveyed.', '', 'Scope evidence: existing published country rankings and source-linked individual reviews; no new external claim-level or coordinate verification.', '']
+              for g in groups:
+                  hits=[i for i,line in enumerate(lines) if line.startswith(g['prefix'])]
+                  assert len(hits)==1, g['prefix']
+                  report.extend([f"## {g['c']} — {g['note']}", '', '| Current canonical record | Overall /100 | Representative coordinates |', '| --- | ---: | --- |'])
+                  c=g['c']
+                  ranks=Path(f'countries/{c}/sights.md').read_text()
+                  for slug in g['slugs']:
+                      p=Path(f'countries/{c}/sights/{slug}.yaml')
+                      x=yaml.safe_load(p.read_text())
+                      assert f'(sights/{slug}.yaml)' in ranks
+                      v=[x['scores'][k] for k in ['impact','uniqueness','significance','experience','depth']]
+                      score=sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1]))
+                      assert all(isinstance(a,(float,int)) for a in v)
+                      loc=x['location']
+                      report.append(f"| [{x['name']}](../../{p}) | {score:.2f} | {loc['latitude']}, {loc['longitude']} |")
+                  report.append('')
+                  i=hits[0]
+                  lines[i]=lines[i].replace('- [ ]','- [x]',1)+' — Reconciled to current records in [pass 1133](reviews/worldwide-consolidation-pass-1133.md). '+g['note']
+              after=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+              assert before-after==4
+              report.extend(['## Scope exclusions and remaining work', '', 'Freycinet and American Samoa park-wide entries already coexist with named component records. This pass does not reopen their existing scope decisions or create duplicates. The broad Knysna wording is not proof of a missing specific attraction. Current access limitations are not a scoring deduction.', '', f'{before} grouped unchecked entries before this reconciliation; {after} after. No attraction added, no existing score changed, and no unrestricted access or guaranteed wildlife sightings assumed. Further grouped discovery and historical score neutrality reviews remain open.'])
+              out=Path('methodology/reviews/worldwide-consolidation-pass-1133.md')
+              assert not out.exists()
+              out.write_text('\n'.join(report)+'\n')
+              backlog.write_text('\n'.join(lines)+'\n')
+          import json, yaml
+          from pathlib import Path
+          rows=json.loads(r'''[{"c":"NO","slug":"rauma-railway-scenic-journey","name":"Rauma Railway Romsdalen Scenic Journey","lat":62.5674,"lon":7.6906,"v":[9.1,8.9,8.5,9,8.8],"cats":{"photography":9.4,"nature":9.2,"history":8.8},"source":"https://www.visitnorway.com/listings/togtur-med-raumabanen/13766/","source2":"https://www.romsdalen.no/articles/romsdalen-mountains-hiking-and-nature-experiences","scope":"Scenic railway through the valley, Trollveggen, river and Kylling Bridge; distinct from ridge hiking and Trollstigen road. Representative Andalsnes terminus https://togspor.no/en/stasjon/aandalsnes-stasjon.","why":["Steep mountain walls and river landscapes.","Distinctive valley railway engineering and mountain scenery.","Regional railway and engineering heritage.","Sustained scenic rail journey and interpretation.","Varied landscapes and railway structures along the route."],"peers":["NO/flam-railway","NO/trollstigen","CH/glacier-express","CH/rhaetian-railway"],"comparisons":["Comparable scenic railway, shorter route.","Distinct road and viewpoints rather than railway.","Longer and more varied alpine journey.","Stronger internationally recognized engineering heritage."],"total":88.85,"catwhy":"Photography and nature reflect valley panoramas, history reflects railway engineering.","challenge":"Below 90; no 9.5+ or 10. No inherited rating from the valley or ridge."},{"c":"IS","slug":"vestmannaeyjar-outer-islands-boat-tour","name":"Vestmannaeyjar Outer Islands Puffin and Sea Cave Boat Tour","lat":63.445291,"lon":-20.275869,"v":[9.2,9,8.6,9.1,8.6],"cats":{"wildlife":9.3,"nature":9.3,"photography":9.4,"adventure":9.1},"source":"https://www.visiticeland.com/article/westman-islands/","source2":"https://visitwestmanislands.com/tour/1-hour-boat-tour-to-see-puffins-and-the-islands/","scope":"Boat excursion to outer islets including Ellidaey and Bjarnaey, sea caves and seasonal seabirds, distinct from inhabited Heimaey land scope. Representative harbor https://www.geonames.org/advanced-search.html?country=IS&q=Vestmannaeyjar; no landings or guaranteed sightings.","why":["Dramatic volcanic sea cliffs, caves and seabirds.","Distinctive island archipelago and marine wildlife combination.","Important seabird habitat and volcanic island geography.","Documented boat exploration with sea caves and seasonal wildlife.","Several outer islands and coastal formations provide focused depth."],"peers":["FO/vestmanna-bird-cliffs","IS/heimaey","FK/kidney-cove-penguin-tours","PT/berlengas-reserve"],"comparisons":["Closest seabird cliff and sea cave boat analogue.","Broader inhabited island land scope.","Comparable wildlife excursions but different species and terrain.","Island reserve with fort and broader land exploration."],"total":89.55,"catwhy":"Wildlife seasonal seabirds; nature volcanic coastline; photography caves and cliffs; adventure boat excursion.","challenge":"Below 90; no 9.5+ or 10. No speculative wildlife sightings or Surtsey access."}]''')
+          dims=['impact','uniqueness','significance','experience','depth']
+          for r in rows:
+              c,slug=r['c'],r['slug']
+              p=Path(f'countries/{c}/sights/{slug}.yaml')
+              assert not p.exists(), f'Already exists: {p}'
+              ident=f'sight-{c.lower()}-{slug}'
+              for f in p.parent.glob('*.yaml'):
+                  existing=yaml.safe_load(f.read_text())
+                  assert existing['id']!=ident
+                  assert existing['name'].casefold()!=r['name'].casefold()
+              rec={'id':ident,'name':r['name'],'location':{'country_code':c,'latitude':r['lat'],'longitude':r['lon']},'scores':dict(zip(dims,r['v'])) | {'categories':r['cats']}}
+              assert abs(sum(v*w for v,w in zip(r['v'],[3,2.5,2,1.5,1]))-r['total'])<1e-6
+              p.write_text(yaml.safe_dump(rec,sort_keys=False,allow_unicode=True))
+              d=Path(f'methodology/reviews/{c}')
+              f=d/'sights.md'
+              assert f.exists()
+              t=f.read_text()
+              assert ident not in t
+              lines=[f'\n## {ident} — {r["name"]} — 2026-11-29', '',f'- [YAML](../../../{p}) · Action: new · **source-linked-unverified** (source-linked identity and scope; representative coordinates rather than surveyed routes; scores editorial).',f'- Scope and location: {r["scope"]} {r["lat"]}, {r["lon"]}.',f'- Evidence: [primary source]({r["source"]}) and [additional source]({r["source2"]}), source links for named scope and representative location; Institutional, governmental and tourism sources linked; representative location points and limitations noted.', '- Worldwide peers (I/U/S/E/D):']
+              for peer,cmp in zip(r['peers'],r['comparisons']):
+                  pc,ps=peer.split('/')
+                  pp=Path(f'countries/{pc}/sights/{ps}.yaml')
+                  x=yaml.safe_load(pp.read_text())
+                  v=[x['scores'][k] for k in dims]
+                  lines.append(f'  - [{x["name"]} ({pc})](../../../{pp}) — '+ ' / '.join(map(str,v))+f' ({sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100). {cmp}')
+              for k,v,why in zip(dims,r['v'],r['why']): lines.append(f'- {k.capitalize()} {v}: {why}')
+              lines.extend([f'- Categories: '+', '.join(f'{k}:{v}' for k,v in r['cats'].items())+'. '+r.get('catwhy','Culture reflects living ritual, history historical continuity, photography visual composition.'),f'- Computed overall: {r["total"]:.2f}/100.',f'- High-score challenge: {r["challenge"]}','- Remaining gaps: property-wide visitor experience remains an editorial judgement; exact festival routes not geocoded. No current access or safety deductions.','- Historical candidate: [discovery backlog](../../missing-sights-backlog.md).',''])
+              f.write_text((t.rstrip()+'\n'+'\n'.join(lines)).rstrip()+'\n')
+          
+          import json, re, subprocess
+          from pathlib import Path
+          import yaml
+          groups=json.loads("[{\"prefix\":\"- [ ] TZ: Kendwa Beach\",\"c\":\"TZ\",\"slugs\":[\"kendwa-beach\",\"zanzibar-spice-farms\"],\"note\":\"Both separately represented; distinct from Nungwi.\"},{\"prefix\":\"- [ ] NO: Romsdalen broader\",\"c\":\"NO\",\"slugs\":[\"rauma-railway-scenic-journey\",\"romsdalseggen\"],\"note\":\"Named rail experience instead of overlapping broad valley aggregate; Portugal and Iceland mappings below.\"}]")
+          extras=json.loads("[[\"MG\",\"nosy-komba ile-aux-nattes nosy-iranja nosy-sakatia mont-passot\"],[\"PT\",\"vereda-do-areeiro-pr1 levada-do-risco-pr61\"],[\"IS\",\"vestmannaeyjar-outer-islands-boat-tour heimaey\"]]")
+          p=Path('methodology/missing-sights-backlog.md')
+          lines=p.read_text().splitlines()
+          report=['# Pass 1134 — Five-country backlog reconciliation and workflow recovery','','Two new independently scoped attractions: Rauma Railway (88.85) and Vestmannaeyjar outer-island boat tour (89.55). Existing ratings preserved. No access or safety deductions.','', 'Previous passes 1131–1133 recovered if not already published; the PR abbreviation false-positive removed from register country-prefix validation.','', '## Current named records','']
+          for g in groups:
+              hits=[i for i,line in enumerate(lines) if line.startswith(g['prefix'])]
+              assert len(hits)==1
+              i=hits[0]
+              lines[i]=lines[i].replace('- [ ]','- [x]',1)+' — Reconciled in [pass 1134](reviews/worldwide-consolidation-pass-1134.md). '+g['note']
+          for c,slugs in [(g['c'],g['slugs']) for g in groups]+[(c,s.split()) for c,s in extras]:
+              for slug in slugs:
+                  x=Path(f'countries/{c}/sights/{slug}.yaml')
+                  r=yaml.safe_load(x.read_text())
+                  v=[r['scores'][k] for k in ['impact','uniqueness','significance','experience','depth']]
+                  report.append(f"- [{r['name']}](../../{x}): {sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100")
+          report.extend(['','Representative coordinates rather than surveyed routes; exact site component and historical rating neutrality checks remain open.','',f"Unchecked grouped backlog entries: {sum(bool(re.match(r'^\\s*- \\[ \\]',line)) for line in lines)}."])
+          p.write_text('\n'.join(lines)+'\n')
+          Path('methodology/reviews/worldwide-consolidation-pass-1134.md').write_text('\n'.join(report)+'\n')
+          
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md countries/NO countries/IS methodology
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Recover worldwide register and reconcile ten backlog groups with two new attractions'
+          git push origin HEAD:refs/heads/main
