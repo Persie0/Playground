@@ -1,0 +1,76 @@
+name: TopTravelList consolidation 1117
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1117.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Review and integrate three verified festival scopes
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge --ff-only origin/main
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, yaml
+          from pathlib import Path
+          rows=json.loads(r'''[{"c":"LK","slug":"kandy-esala-perahera","name":"Kandy Esala Perahera Sacred Processions","lat":7.2939,"lon":80.6413,"v":[9.5,9.4,9.5,9.3,9.1],"cats":{"culture":9.5,"history":9.2,"photography":9.3},"source":"https://tourism.cp.gov.lk/en/event/kandy-esala-perahera","source2":"https://ccf.gov.lk/heritage-sites/temple-of-the-tooth/","scope":"Annual procession through Kandy honoring the Tooth Relic and guardian deities, not the temple precinct or the city ensemble. Representative temple starting-area coordinates taken from existing YAML, not an independently surveyed event point.","why":["Exceptional torchlit ritual procession with drummers, dancers and ceremonial elephants; impact 9.5 reflects the sustained visual composition rather than crowd size.","Relic-centered procession and four guardian-deity traditions are unusually distinctive.","Significance 9.5 reflects the continuing central Buddhist relic ritual and Kandyan royal tradition, not inherited architectural merit.","Multiple nights offer varied ritual and performance observation.","Ten-day programme offers substantial cultural depth without assuming access to all rituals."],"challenge":"Impact 9.5 is supported by the distinctive night procession and sustained performances; significance 9.5 and culture 9.5 by living relic ritual and local royal traditions. Rio and Barranquilla offer broader carnival spectacles, while Kandy is more specifically sacred. No 10.","peers":["BR/rio-carnival","CO/barranquilla-carnival","GP/gwoka-festival","CO/mompox-holy-week"],"comparisons":["Broader samba spectacle, greater overall visual breadth.","Comparable elaborate processional performance, broader popular carnival.","Strong living musical heritage but less ceremonial scale.","Closer sacred-procession comparison, narrower visual programme."],"total":94.05},{"c":"BT","slug":"paro-tshechu","name":"Paro Tshechu Sacred Masked Dance Festival","lat":27.425699,"lon":89.42533,"v":[9.3,9.4,9.3,9.3,9.1],"cats":{"culture":9.5,"history":9.1,"photography":9.3},"source":"https://www.btcl.bt/experiences/festival-tour/paro-tshechu/","source2":"https://www.travelbhutan.bt/experiences/Attend-Paro-Tsechu-%28Festival%29","scope":"Annual sacred dances and final-day thongdrel unveiling at Rinpung Dzong, distinct from the architecture of the fortress. Representative venue coordinates inherited from its existing source record.","why":["Ornate masked dance and ceremonial textile display create strong visual impact.","Bhutanese cham ritual and giant sacred textile ceremony distinguish it from secular festivals.","Living Buddhist devotion in a historic dzong setting is internationally important.","Several days of ritual dances reward sustained observation.","Programme includes different dances and textile ceremony; not an entire nationwide festival circuit."],"challenge":"Culture 9.5 reflects the combination of sacred dance, ceremonial textile and living community devotion. Compared with Rio and Barranquilla, the festival is smaller but more specifically ritual-focused. No 10.","peers":["BR/rio-carnival","CO/barranquilla-carnival","GP/gwoka-festival","CO/mompox-holy-week"],"comparisons":["Greater spectacle and breadth; less specifically sacred.","Large parade programme versus bounded ritual venue.","Comparable living dance tradition; different spiritual setting.","Sacred processions comparable in religious depth, unlike cham dance."],"total":93.05},{"c":"NP","slug":"kathmandu-indra-jatra","name":"Kathmandu Indra Jatra Newar Festival","lat":27.7041,"lon":85.3076,"v":[9.2,9.4,9.3,9.2,9],"cats":{"culture":9.4,"history":9.2,"photography":9.2},"source":"https://ntb.gov.np/en/indra-jatra","source2":"https://ntb.gov.np/kathmandu-durbar-square","scope":"Eight-day Newar festival and chariot processions in central Kathmandu, distinct from the permanent Durbar Square monuments. Coordinates represent the existing square venue, not the full route.","why":["Illuminated palace square, chariots and masked performances are memorable.","Newar ritual, living goddess tradition and ceremonial pole create distinctive combination.","Important continuing Kathmandu Valley community and religious tradition.","Multiple evenings and processions provide varied observation.","Eight-day event offers rich but bounded exploration."],"challenge":"90+ overall supported by distinctive Newar ritual and several days of activities, but below Rio's spectacle and breadth. No field reaches 9.5; no 10.","peers":["BR/rio-carnival","CO/barranquilla-carnival","GP/gwoka-festival","CO/mompox-holy-week"],"comparisons":["Greater visual scale and performance breadth.","Comparable street celebrations, less specifically Newar ritual.","Comparable continuity of local dance traditions.","Comparable sacred civic procession, different ceremonial repertoire."],"total":92.5}]''')
+          dims=['impact','uniqueness','significance','experience','depth']
+          for r in rows:
+              c,slug=r['c'],r['slug']
+              p=Path(f'countries/{c}/sights/{slug}.yaml')
+              assert not p.exists(), f'Already exists: {p}'
+              ident=f'sight-{c.lower()}-{slug}'
+              for f in p.parent.glob('*.yaml'):
+                  existing=yaml.safe_load(f.read_text())
+                  assert existing['id']!=ident
+                  assert existing['name'].casefold()!=r['name'].casefold()
+              rec={'id':ident,'name':r['name'],'location':{'country_code':c,'latitude':r['lat'],'longitude':r['lon']},'scores':dict(zip(dims,r['v'])) | {'categories':r['cats']}}
+              assert abs(sum(v*w for v,w in zip(r['v'],[3,2.5,2,1.5,1]))-r['total'])<1e-6
+              p.write_text(yaml.safe_dump(rec,sort_keys=False,allow_unicode=True))
+              d=Path(f'methodology/reviews/{c}')
+              f=d/'sights.md'
+              assert f.exists()
+              t=f.read_text()
+              assert ident not in t
+              lines=[f'\n## {ident} — {r["name"]} — 2026-11-29', '',f'- [YAML](../../../{p}) · Action: new · **fact-checked** (identity and programme only; coordinate point inherited, ratings editorial).',f'- Scope and location: {r["scope"]} {r["lat"]}, {r["lon"]}.',f'- Evidence: [primary source]({r["source"]}) and [additional source]({r["source2"]}), inspected 2026-11-29; confirm festival programme and named venue.', '- Worldwide peers (I/U/S/E/D):']
+              for peer,cmp in zip(r['peers'],r['comparisons']):
+                  pc,ps=peer.split('/')
+                  pp=Path(f'countries/{pc}/sights/{ps}.yaml')
+                  x=yaml.safe_load(pp.read_text())
+                  v=[x['scores'][k] for k in dims]
+                  lines.append(f'  - [{x["name"]} ({pc})](../../../{pp}) — '+ ' / '.join(map(str,v))+f' ({sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100). {cmp}')
+              for k,v,why in zip(dims,r['v'],r['why']): lines.append(f'- {k.capitalize()} {v}: {why}')
+              lines.extend([f'- Categories: '+', '.join(f'{k}:{v}' for k,v in r['cats'].items())+'. Culture reflects living ritual, history historical continuity, photography visual composition.',f'- Computed overall: {r["total"]:.2f}/100.',f'- High-score challenge: {r["challenge"]}','- Remaining gaps: exact event route geocoding; representative venue pin used. No current access or safety deductions.','- Earlier provisional decision: [pass 1116](../worldwide-major-omission-pass-1116.md).',''])
+              f.write_text(t.rstrip()+'\n'+'\n'.join(lines)+'\n')
+          report=Path('methodology/reviews/worldwide-consolidation-pass-1117.md')
+          assert not report.exists()
+          report.write_text('# Consolidation pass 1117\n\nThree independently fact-checked festival identities and programmes; scores remain editorial. Representative existing venue coordinates, not independently surveyed routes. Three new records, zero score changes to existing records. 48 scored and eight unscored priorities remain before further overlap review. No access or safety deductions. Canonical screening register not finalized. Kumbh Mela UNESCO URL in pass 1115 has misleading slug but resolves to the correct entry; decision https://ich.unesco.org/en/decisions/12.COM/11.b.12 independently confirms nomination 01258.\n\nRequired checks before publication: validate.py, check_city_benchmarks.py, check_sight_benchmarks.py, generate_rankings.py for BT LK NP, generate_rankings.py --check, rank.py cities and sights limit 60.\n')
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          for country in BT LK NP; do python scripts/generate_rankings.py --country "$country"; done
+          python scripts/generate_rankings.py --check
+          python scripts/rank.py --kind cities --limit 60
+          python scripts/rank.py --kind sights --limit 60
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md countries/BT countries/LK countries/NP methodology/reviews/BT/sights.md methodology/reviews/LK/sights.md methodology/reviews/NP/sights.md methodology/reviews/worldwide-consolidation-pass-1117.md
+          git diff --cached --check
+          git commit -m 'Integrate three South Asian festival records with validated rankings'
+          git push origin HEAD:refs/heads/main
