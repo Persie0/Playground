@@ -1,0 +1,73 @@
+name: TopTravelList consolidation 1136
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1136.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconcile historic priority A and urban backlog
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 24); do
+            git fetch origin main
+            git merge --ff-only origin/main
+            if test -f methodology/reviews/worldwide-consolidation-pass-1135.md; then break; fi
+            sleep 10
+          done
+          test -f methodology/reviews/worldwide-consolidation-pass-1135.md
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import yaml
+          p=Path('methodology/missing-sights-backlog.md')
+          lines=p.read_text().splitlines()
+          groups=json.loads("{\"US\":\"metropolitan-museum-of-art national-air-and-space-museum-dc national-gallery-of-art-washington national-museum-of-african-american-history-and-culture\",\"CA\":\"royal-ontario-museum art-gallery-of-ontario\",\"AU\":\"ngv-international national-gallery-of-australia mona-hobart australian-war-memorial ian-potter-centre-ngv-australia\",\"DE\":\"neues-museum jewish-museum-berlin topography-of-terror\",\"IT\":\"accademia-gallery-florence museo-egizio\",\"ES\":\"reina-sofia-museum thyssen-bornemisza-museum royal-palace-madrid\",\"AT\":\"albertina-museum\",\"MX\":\"frida-kahlo-museum-casa-azul\"}")
+          urban=json.loads("{\"US\":\"times-square las-vegas-strip epcot disney-animal-kingdom hollywood-studios-florida disney-california-adventure universal-hollywood universal-studios-florida islands-of-adventure epic-universe national-mall-and-memorial-parks lincoln-memorial kennedy-space-center-visitor-complex udvar-hazy-center smithsonian-national-museum-of-natural-history national-museum-american-history national-portrait-gallery smithsonian-asian-art smithsonian-african-art\",\"CA\":\"capilano-suspension-bridge-park parliament-hill toronto-islands old-montreal notre-dame-basilica-montreal\"}")
+          report=['# Worldwide consolidation pass 1136','','Priority A: all 20 historic named candidates represented by 21 current records (including both separate NGV campuses). Wider raw-name queue remains open; its historical 212 unmatched strings are not 212 confirmed omissions.','', 'North American named urban and theme park candidates mapped. Apollo/Saturn V Center explicitly included in Kennedy Space Center Visitor Complex review; do not duplicate it. National Mall review includes major memorials but excludes independent museum collections; further specific memorial assessment remains open.','']
+          for label,group in [('Priority A',groups),('Urban follow-up',urban)]:
+              report.append('## '+label)
+              for c,slugs in group.items():
+                  for slug in slugs.split():
+                      q=Path(f'countries/{c}/sights/{slug}.yaml')
+                      x=yaml.safe_load(q.read_text())
+                      assert f'(sights/{slug}.yaml)' in Path(f'countries/{c}/sights.md').read_text()
+                      v=[x['scores'][k] for k in ['impact','uniqueness','significance','experience','depth']]
+                      report.append(f"- [{x['name']}](../../{q}): {sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100")
+              report.append('')
+          for i,line in enumerate(lines):
+              if line.startswith('- [ ] All 20 source-supported candidates'):
+                  lines[i]='- [ ] Wider raw-name country queues in [pass 3](missing-sights-audit-pass3-2026-11-26.md); all 20 Priority A candidates are already represented, reconciled in [pass 1136](reviews/worldwide-consolidation-pass-1136.md).'
+              if line.startswith('- [ ] US: Times Square'):
+                  lines[i]='- [ ] US: further individual National Mall memorial and Smithsonian institution scope checks. All named urban/theme park candidates in the previous checklist are mapped; Apollo/Saturn V is explicitly included in Kennedy Space Center. See [pass 1136](reviews/worldwide-consolidation-pass-1136.md).'
+              if line.startswith('- [ ] CA: Capilano'):
+                  lines[i]=line.replace('- [ ]','- [x]',1)+' — All five mapped in [pass 1136](reviews/worldwide-consolidation-pass-1136.md).'
+          p.write_text('\n'.join(lines)+'\n')
+          out=Path('methodology/reviews/worldwide-consolidation-pass-1136.md')
+          assert not out.exists()
+          out.write_text('\n'.join(report)+'\n')
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add methodology/missing-sights-backlog.md methodology/reviews/worldwide-consolidation-pass-1136.md
+          git diff --cached --check
+          git commit -m 'Reconcile historical priority A and North American urban candidates'
+          git push origin HEAD:refs/heads/main
