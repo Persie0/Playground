@@ -1,0 +1,80 @@
+name: Toothfairy native parity baseline
+on:
+  push:
+    branches: [toothfairy-native-parity-ci]
+    paths:
+      - '.github/workflows/toothfairy-native-parity-baseline.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/Toothfairy
+          ref: 60e653c30e7a51c9cc5207d82bdb9878184fef21
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-source
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Build and run Android unit tests
+        working-directory: private-source/kotlin
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          if gradle --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest >"$log" 2>&1; then
+            echo 'Android debug build and JVM unit test task passed.'
+          else
+            echo 'Android validation failed; private compiler output withheld.'
+            python3 -c 'import re,sys; s=open(sys.argv[1]).read(); print("Compiler diagnostics:", len(re.findall(r"(?m)^e: ",s))); print("Gradle failure:", "FAILURE: Build failed" in s)' "$log"
+            exit 1
+          fi
+      - name: Validate pinned WebRTC PCM callback surface
+        working-directory: private-source/kotlin
+        run: |
+          set -euo pipefail
+          aar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/io.github.webrtc-sdk/android/144.7559.15" -name '*.aar' -print -quit)"
+          test -n "$aar"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          unzip -p "$aar" classes.jar >"$tmp/classes.jar"
+          for cls in org.webrtc.AudioTrack org.webrtc.AudioTrackSink org.webrtc.audio.JavaAudioDeviceModule\$Builder org.webrtc.audio.JavaAudioDeviceModule\$AudioSamples; do
+            echo "Public dependency API: $cls"
+            javap -classpath "$tmp/classes.jar" "$cls" || true
+          done
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/Toothfairy
+          ref: 60e653c30e7a51c9cc5207d82bdb9878184fef21
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-source
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build iOS app and test bundle for simulator
+        working-directory: private-source/swift
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          if (xcodegen generate && xcodebuild -project ToothfairyNative.xcodeproj -scheme ToothfairyNative -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/toothfairy-native-build" CODE_SIGNING_ALLOWED=NO build-for-testing) >"$log" 2>&1; then
+            echo 'iOS simulator app and test bundle build passed.'
+          else
+            echo 'iOS validation failed; private compiler output withheld.'
+            python3 -c 'import re,sys; s=open(sys.argv[1]).read(); print("Compiler diagnostics:", len(re.findall(r": error:",s))); print("Build failed:", "** BUILD FAILED **" in s or "** TEST BUILD FAILED **" in s)' "$log"
+            exit 1
+          fi
