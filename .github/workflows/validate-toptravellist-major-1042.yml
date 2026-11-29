@@ -1,0 +1,32 @@
+name: Validate TopTravelList major screening 1042
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/validate-toptravellist-major-1042.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: 37934a1452a7bf368caf290d1c435466d2d6d65e
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python scripts/validate.py
+      - run: python scripts/check_city_benchmarks.py
+      - run: python scripts/check_sight_benchmarks.py
+      - run: python scripts/generate_rankings.py --check
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          assert len(list(Path('countries/MA/sights').glob('*.yaml'))) == 119
+          assert Path('methodology/reviews/major-omission-screening.md').is_file()
+          PY
