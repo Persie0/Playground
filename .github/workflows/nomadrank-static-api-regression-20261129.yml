@@ -1,0 +1,58 @@
+name: NomadRank static API offline regression
+
+on:
+  push:
+    branches: [ci/nomadrank-static-api-regression-20261129]
+    paths:
+      - '.github/workflows/nomadrank-static-api-regression-20261129.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout pinned private test source only
+        uses: actions/checkout@v4
+        with:
+          repository: Timosaurusrex/nomadrank_github_backend
+          ref: 09e42f9e7c195c58fe9abc071b3521a74b2c0361
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /requirements.txt
+            /api_io.py
+            /generate_api.py
+            /generate_api_manifest.py
+            /generate_safety_packages.py
+            /country_safety_check.py
+            /validate_api.py
+            /tests/
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install dependencies without publishing private details
+        working-directory: source
+        run: |
+          if ! python -m pip install --disable-pip-version-check -r requirements.txt > "$RUNNER_TEMP/nomadrank-install.log" 2>&1; then
+            echo "::error::Dependency installation failed"
+            exit 1
+          fi
+      - name: Compile and test synthetic fixtures
+        working-directory: source
+        run: |
+          if ! python -m compileall -q . > "$RUNNER_TEMP/nomadrank-compile.log" 2>&1; then
+            echo "::error::Python compilation failed"
+            exit 1
+          fi
+          if ! python -m unittest discover -s tests -v > "$RUNNER_TEMP/nomadrank-tests.log" 2>&1; then
+            echo "::error::Offline regression tests failed"
+            exit 1
+          fi
+          grep -E '^Ran [0-9]+ tests? in [0-9.]+s$|^OK$' "$RUNNER_TEMP/nomadrank-tests.log"
+          echo 'Synthetic tests passed; no private artifacts or credentials published.'
