@@ -1,0 +1,33 @@
+name: Validate TopTravelList major screening 1043
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/validate-toptravellist-major-1043.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: 8770ad7d6baf0367430a25e25ed8b8a4129c71cf
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python scripts/validate.py
+      - run: python scripts/check_city_benchmarks.py
+      - run: python scripts/check_sight_benchmarks.py
+      - run: python scripts/generate_rankings.py --check
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          assert len(list(Path('countries/EG/sights').glob('*.yaml'))) == 87
+          assert len(list(Path('countries/SS/sights').glob('*.yaml'))) == 30
+          assert sum(line.startswith('| ') and line.split()[1] in {'MA','DZ','TN','LY','EG','MR','SD','SS','EH'} for line in Path('methodology/reviews/major-omission-screening.md').read_text().splitlines()) == 9
+          PY
