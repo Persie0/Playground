@@ -1,4 +1,4 @@
-name: Libya audit pass 937 (validation only)
+name: Libya audit pass 939 (validation only)
 on:
   push:
     branches: [main]
@@ -6,25 +6,33 @@ on:
       - '.github/workflows/libya-audit-pass-937.yml'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: libya-audit-validation
+  cancel-in-progress: false
 jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout public target
+        id: target_checkout
+        uses: actions/checkout@v4
         with:
           repository: Persie0/TopTravelList
           ref: main
           path: target
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN || github.token }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - id: setup
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Install repository dependencies
+        id: deps
         run: python -m pip install -r target/requirements.txt
       - name: Stage exact pass 936 profiles
+        id: stage
         run: |
           python - <<'PY'
           import hashlib, json, pathlib, yaml
@@ -47,17 +55,91 @@ jobs:
           print("25 exact candidate profiles staged; checksum and duplicate checks passed.")
           
           PY
-      - name: Run actual repository checks and generate rankings
+      - name: Structural validation
+        id: schema
         working-directory: target
+        run: python scripts/validate.py
+      - name: City benchmark diagnostics
+        id: city
+        working-directory: target
+        run: python scripts/check_city_benchmarks.py
+      - name: Sight benchmark diagnostics
+        id: sight
+        working-directory: target
+        run: python scripts/check_sight_benchmarks.py
+      - name: Generate Libya rankings
+        id: generate
+        working-directory: target
+        run: python scripts/generate_rankings.py --country LY
+      - name: Verify global generated rankings
+        id: consistency
+        working-directory: target
+        run: python scripts/generate_rankings.py --check
+      - name: Inspect global city leaders
+        id: city_rank
+        working-directory: target
+        run: python scripts/rank.py --kind cities --limit 60
+      - name: Inspect global sight leaders
+        id: sight_rank
+        working-directory: target
+        run: python scripts/rank.py --kind sights --limit 60
+      - name: Record target HEAD
+        id: target_head
+        if: always() && steps.target_checkout.outcome == 'success'
+        working-directory: target
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Checkout Playground for result reporting
+        if: always()
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: reportrepo
+          token: ${{ github.token }}
+      - name: Publish validation status (Playground only)
+        if: always()
+        working-directory: reportrepo
+        env:
+          TARGET_SHA: ${{ steps.target_head.outputs.sha }}
+          CHECKOUT: ${{ steps.target_checkout.outcome }}
+          SETUP: ${{ steps.setup.outcome }}
+          DEPENDENCIES: ${{ steps.deps.outcome }}
+          CANDIDATES: ${{ steps.stage.outcome }}
+          CHECK_SCHEMA: ${{ steps.schema.outcome }}
+          CHECK_CITY: ${{ steps.city.outcome }}
+          CHECK_SIGHT: ${{ steps.sight.outcome }}
+          CHECK_GENERATE: ${{ steps.generate.outcome }}
+          CHECK_CONSISTENCY: ${{ steps.consistency.outcome }}
+          CHECK_CITY_RANK: ${{ steps.city_rank.outcome }}
+          CHECK_SIGHT_RANK: ${{ steps.sight_rank.outcome }}
         run: |
           set -euo pipefail
-          git rev-parse HEAD
-          python scripts/validate.py
-          python scripts/check_city_benchmarks.py
-          python scripts/check_sight_benchmarks.py
-          python scripts/generate_rankings.py --country LY
-          python scripts/generate_rankings.py --check
-          python scripts/rank.py --kind cities --limit 60
-          python scripts/rank.py --kind sights --limit 60
-          git status --short
-          echo 'Validation only. No target repository commit or push.'
+          mkdir -p audit-results
+          python3 - <<'PY'
+          import json, os, pathlib
+          keys = ["CHECKOUT", "SETUP", "DEPENDENCIES", "CANDIDATES", "CHECK_SCHEMA", "CHECK_CITY", "CHECK_SIGHT", "CHECK_GENERATE", "CHECK_CONSISTENCY", "CHECK_CITY_RANK", "CHECK_SIGHT_RANK"]
+          checks = {k.lower(): os.environ.get(k, "unknown") for k in keys}
+          result = {
+              "target": "Persie0/TopTravelList",
+              "target_sha": os.environ.get("TARGET_SHA", ""),
+              "workflow_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "run_url": f"https://github.com/Persie0/Playground/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              "expected_candidate_sha256": "d6281c2fcab51263038d4c2546b26401417980166186527be353ad4c99421c4f",
+              "checks": checks,
+              "all_checks_passed": all(v == "success" for v in checks.values()),
+              "target_published": False
+          }
+          pathlib.Path("audit-results/libya-pass-939.json").write_text(json.dumps(result, indent=2)+"\n")
+          print(json.dumps(result, indent=2))
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add audit-results/libya-pass-939.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Record Libya audit pass 939 validation status"
+          for attempt in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          exit 1
