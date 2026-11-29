@@ -1,0 +1,57 @@
+name: Validate and publish TopTravelList grouped backlog 1056
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/validate-toptravellist-grouped-1056.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: audit/grouped-backlog-1056
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Verify input and regenerate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = cdefd7e556fd78a3d51ae09110eeb5b5119be508
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = 8879c6abd788a7315713ee0904f65b5ec88a8c16
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('methodology/reviews/CM/sights.md')
+          text = p.read_text()
+          assert 'sights-pass-1056.md' not in text
+          p.write_text(text.rstrip() + '\n\n- [Pass 1056 individual reviews](sights-pass-1056.md)\n')
+          p = Path('methodology/reviews/major-omission-screening.md')
+          text = p.read_text()
+          assert 'Pass 1056' not in text
+          p.write_text(text.rstrip() + '\n\n## Pass 1056 — Central Africa\n\n- CM, TD, GQ, GA: [four-country short screening](worldwide-major-omission-pass-1056.md). Three new Cameroon sights; other reviewed countries had no major identified omissions in the limited sources. Cameroon two tentative aggregate scopes remain open; represented components are not exact aggregate matches. Fresh screened count 27/250 upon publication. Not exhaustive.\n')
+          PY
+          python scripts/generate_rankings.py
+      - run: python scripts/validate.py
+      - run: python scripts/check_city_benchmarks.py
+      - run: python scripts/check_sight_benchmarks.py
+      - run: python scripts/generate_rankings.py --check
+      - run: python scripts/rank.py --kind cities --limit 60
+      - run: python scripts/rank.py --kind sights --limit 60
+      - name: Publish validated changes by fast-forward only
+        run: |
+          set -euo pipefail
+          git config user.name "TopTravelList audit"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add countries README.md methodology/reviews
+          git commit -m "Regenerate rankings and index pass 1056 reviews"
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = 8879c6abd788a7315713ee0904f65b5ec88a8c16
+          git push origin HEAD:refs/heads/main
+          git rev-parse HEAD
