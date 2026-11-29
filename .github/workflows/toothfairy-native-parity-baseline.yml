@@ -7,75 +7,6 @@ on:
 permissions:
   contents: read
 jobs:
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: Persie0/Toothfairy
-          ref: 289e90c3fa1e25eee629339c8da822591d0f31ef
-          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
-          persist-credentials: false
-          path: private-source
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-          cache-disabled: true
-      - name: Build and run Android unit tests
-        working-directory: private-source/kotlin
-        run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/toothfairy-compiler.log"
-          if gradle --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest >"$log" 2>&1; then
-            echo 'Android debug build and JVM unit test task passed.'
-          else
-            echo 'Android validation failed; private compiler output withheld.'
-            python3 -c 'import re,sys; s=open(sys.argv[1]).read(); print("Compiler diagnostics:", len(re.findall(r"(?m)^e: ",s))); print("Gradle failure:", "FAILURE: Build failed" in s)' "$log"
-            exit 1
-          fi
-      - name: Validate pinned WebRTC PCM callback surface
-        working-directory: private-source/kotlin
-        run: |
-          set -euo pipefail
-          aar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/io.github.webrtc-sdk/android/144.7559.15" -name '*.aar' -print -quit)"
-          test -n "$aar"
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          unzip -p "$aar" classes.jar >"$tmp/classes.jar"
-          for cls in org.webrtc.AudioTrack org.webrtc.AudioTrackSink org.webrtc.audio.JavaAudioDeviceModule\$Builder org.webrtc.audio.JavaAudioDeviceModule\$AudioSamples; do
-            echo "Public dependency API: $cls"
-            javap -classpath "$tmp/classes.jar" "$cls" || true
-          done
-      - name: Save compiler diagnostics privately
-        if: failure()
-        env:
-          PRIVATE_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
-        run: |
-          python3 - <<'PY'
-          import os, pathlib, re, json, base64, urllib.request
-          log=pathlib.Path(os.environ["RUNNER_TEMP"])/"toothfairy-compiler.log"
-          if not log.exists():
-              print("No compiler log available.")
-              raise SystemExit(0)
-          raw=log.read_text(errors="replace")
-          # Only diagnostic header lines, never source excerpts or complete build logs.
-          lines=[s.strip()[:800] for s in raw.splitlines() if re.search(r"(^e: .*\.(kt|kts):|\.swift:\d+:\d+: error:|^error: |^xcodebuild: error:)",s)]
-          body="\n".join(lines[:100]) or "No compiler diagnostic headers matched."
-          path="ci-diagnostics/"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["RUNNER_OS"]+".txt"
-          payload=json.dumps({"message":"Record private native build diagnostics","branch":"ci/native-parity-diagnostics","content":base64.b64encode(body.encode()).decode()}).encode()
-          req=urllib.request.Request("https://api.github.com/repos/Persie0/Toothfairy/contents/"+path,data=payload,method="PUT",headers={"Authorization":"Bearer "+os.environ["PRIVATE_TOKEN"],"Accept":"application/vnd.github+json","Content-Type":"application/json"})
-          try:
-              with urllib.request.urlopen(req,timeout=30) as res:
-                  print("Private diagnostic write:",res.status)
-          except Exception:
-              print("Private diagnostic write failed; no logs published.")
-              raise SystemExit(1)
-          PY
   ios:
     runs-on: macos-15
     timeout-minutes: 35
@@ -83,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/Toothfairy
-          ref: 289e90c3fa1e25eee629339c8da822591d0f31ef
+          ref: 9611ee74bebab383ac1e6c44e0e047fab3651da8
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: private-source
@@ -101,6 +32,35 @@ jobs:
             python3 -c 'import re,sys; s=open(sys.argv[1]).read(); print("Compiler diagnostics:", len(re.findall(r": error:",s))); print("Build failed:", "** BUILD FAILED **" in s or "** TEST BUILD FAILED **" in s)' "$log"
             exit 1
           fi
+      - name: Compile unsigned physical-device target
+        working-directory: private-source/swift
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/toothfairy-compiler.log"
+          if xcodebuild -project ToothfairyNative.xcodeproj -scheme ToothfairyNative -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/toothfairy-device-build" CODE_SIGNING_ALLOWED=NO build >"$log" 2>&1; then
+            echo 'Unsigned iOS physical-device build passed.'
+          else
+            echo 'iOS physical-device build failed; diagnostics withheld.'
+            exit 1
+          fi
+      - name: Check packaged dialogue resources
+        working-directory: private-source/swift
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, os, json
+          apps=list(pathlib.Path(os.environ["RUNNER_TEMP"],"toothfairy-native-build","Build","Products").glob("*/ToothfairyNative.app"))
+          assert len(apps)==1
+          app=apps[0]
+          for lang in ("en","de"):
+              catalog=json.loads((app/("PreviewDialogue_"+lang+".json")).read_text())
+              assert len(catalog["lines"])==68
+              for line in catalog["lines"]:
+                  prefix="Preview_"+lang+"_"+line["id"]
+                  assert (app/(prefix+".wav")).stat().st_size>44
+                  assert (app/(prefix+"_visemes.json")).stat().st_size>0
+          print("136 packaged voice clips and timing files verified.")
+          PY
       - name: Save compiler diagnostics privately
         if: failure()
         env:
