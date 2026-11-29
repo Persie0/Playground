@@ -1,0 +1,79 @@
+name: TopTravelList consolidation 1133
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1133.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconcile Australia, New Zealand, American Samoa and South Africa grouped discovery backlog
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 24); do
+            git fetch origin main
+            git merge --ff-only origin/main
+            if test -f methodology/reviews/worldwide-consolidation-pass-1132.md; then break; fi
+            sleep 10
+          done
+          test -f methodology/reviews/worldwide-consolidation-pass-1132.md
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, re
+          from pathlib import Path
+          import yaml
+          groups=json.loads("[{\"prefix\":\"- [ ] AU: Umpherston\",\"c\":\"AU\",\"slugs\":[\"umpherston-sinkhole-balumbul\",\"wineglass-bay-lookout\"],\"note\":\"Both specifically named attractions are separately ranked. Freycinet includes the broader bay and peninsula, while the lookout is a named walk; do not add another duplicate.\"},{\"prefix\":\"- [ ] NZ: Bay of Islands\",\"c\":\"NZ\",\"slugs\":[\"bay-of-islands\",\"mokoia-island\",\"polynesian-spa\",\"kaituna-rafting\",\"rotorua-canopy-tours\",\"mount-ngongotaha-scenic-reserve\",\"te-whanganui-o-hei-marine-reserve\"],\"note\":\"All seven named attractions present. Cathedral Cove review explicitly excludes the entire marine reserve; the reserve record represents snorkelling and diving.\"},{\"prefix\":\"- [ ] AS: National Park of American Samoa\",\"c\":\"AS\",\"slugs\":[\"national-park-of-american-samoa\",\"ofu-beach\",\"mount-alava\"],\"note\":\"Park-wide record and both named component experiences present; no restoration of duplicate umbrella or component records.\"},{\"prefix\":\"- [ ] ZA: Knysna experiences\",\"c\":\"ZA\",\"slugs\":[\"knysna-heads\",\"knysna-oyster-festival\",\"sani-pass-mountain-road\",\"hermanus-boat-whale-watching\",\"hermanus-cliff-path\"],\"note\":\"Named Knysna attractions, South African Sani Pass road, separate boat and shore whale watching records present. Broad Knysna wording is not evidence of a specific further missing attraction.\"}]")
+          backlog=Path('methodology/missing-sights-backlog.md')
+          lines=backlog.read_text().splitlines()
+          before=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+          assert before>=4
+          report=['# Oceania and southern Africa grouped discovery backlog reconciliation — pass 1133', '', '2026-11-29. Scope: named candidates in four historical backlog groups only; no blanket national park or attraction completeness claim. Existing scores preserved. Representative coordinates are not independently resurveyed.', '', 'Scope evidence: existing published country rankings and source-linked individual reviews; no new external claim-level or coordinate verification.', '']
+          for g in groups:
+              hits=[i for i,line in enumerate(lines) if line.startswith(g['prefix'])]
+              assert len(hits)==1, g['prefix']
+              report.extend([f"## {g['c']} — {g['note']}", '', '| Current canonical record | Overall /100 | Representative coordinates |', '| --- | ---: | --- |'])
+              c=g['c']
+              ranks=Path(f'countries/{c}/sights.md').read_text()
+              for slug in g['slugs']:
+                  p=Path(f'countries/{c}/sights/{slug}.yaml')
+                  x=yaml.safe_load(p.read_text())
+                  assert f'(sights/{slug}.yaml)' in ranks
+                  v=[x['scores'][k] for k in ['impact','uniqueness','significance','experience','depth']]
+                  score=sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1]))
+                  assert all(isinstance(a,(float,int)) for a in v)
+                  loc=x['location']
+                  report.append(f"| [{x['name']}](../../{p}) | {score:.2f} | {loc['latitude']}, {loc['longitude']} |")
+              report.append('')
+              i=hits[0]
+              lines[i]=lines[i].replace('- [ ]','- [x]',1)+' — Reconciled to current records in [pass 1133](reviews/worldwide-consolidation-pass-1133.md). '+g['note']
+          after=sum(bool(re.match(r'^\s*- \[ \]',line)) for line in lines)
+          assert before-after==4
+          report.extend(['## Scope exclusions and remaining work', '', 'Freycinet and American Samoa park-wide entries already coexist with named component records. This pass does not reopen their existing scope decisions or create duplicates. The broad Knysna wording is not proof of a missing specific attraction. Current access limitations are not a scoring deduction.', '', f'{before} grouped unchecked entries before this reconciliation; {after} after. No attraction added, no existing score changed, and no unrestricted access or guaranteed wildlife sightings assumed. Further grouped discovery and historical score neutrality reviews remain open.'])
+          out=Path('methodology/reviews/worldwide-consolidation-pass-1133.md')
+          assert not out.exists()
+          out.write_text('\n'.join(report)+'\n')
+          backlog.write_text('\n'.join(lines)+'\n')
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add methodology/missing-sights-backlog.md methodology/reviews/worldwide-consolidation-pass-1133.md
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Close four reconciled Australia, New Zealand, American Samoa and South Africa attraction backlog groups'
+          git push origin HEAD:refs/heads/main
