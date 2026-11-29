@@ -1,0 +1,86 @@
+name: Worldwide TopTravelList backlog inventory 1046
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-global-backlog-1046.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: 5c628afd72c046b9ac33499f4c97907a10daad4d
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Compare every country with historical branch and unmerged PR snapshots
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN || github.token }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import collections, subprocess, re, json, pathlib
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+          repo='Persie0/TopTravelList'
+          # Public repository: only read historical references, never modify them.
+          remote=git('ls-remote','--heads','origin')
+          refs={line.split()[1]:line.split()[0] for line in remote.splitlines() if line.strip()}
+          pulls=subprocess.check_output(['gh','api','--paginate',f'repos/{repo}/pulls?state=all&per_page=100','--jq','.[] | select(.merged_at == null) | [.number,.head.sha] | @tsv'],text=True)
+          for line in pulls.splitlines():
+              num,sha=line.split()
+              refs[f'refs/pull/{num}/head']=sha
+          snapshots={}
+          for ref,sha in refs.items():
+              snapshots.setdefault(sha,ref)
+          print('INVENTORY_REFS',len(refs),'UNIQUE_SNAPSHOTS',len(snapshots),flush=True)
+          base=git('rev-parse','HEAD')
+          pattern=re.compile(r'^countries/([A-Z]{2})/sights/[^/]+\.yaml$')
+          current=set(x for x in git('ls-tree','-r','--name-only',base,'countries').splitlines() if pattern.fullmatch(x))
+          codes=sorted(p.parent.name for p in pathlib.Path('countries').glob('*/sights.md'))
+          assert len(codes)==250,(len(codes),codes)
+          missing=collections.defaultdict(list)
+          historical=set()
+          failed=[]
+          for start in range(0,len(snapshots),30):
+              chunk=list(snapshots.items())[start:start+30]
+              p=subprocess.run(['git','fetch','--quiet','--no-tags','--depth=1','--filter=blob:none','origin',*[f'+{ref}:refs/audit-snapshots/{sha}' for sha,ref in chunk]],capture_output=True,text=True)
+              if p.returncode:
+                  print('BATCH_FETCH_WARNING',start,flush=True)
+              for sha,ref in chunk:
+                  try:
+                      tree=git('ls-tree','-r','--name-only',sha,'countries')
+                  except subprocess.CalledProcessError:
+                      failed.append(ref);continue
+                  paths={x for x in tree.splitlines() if pattern.fullmatch(x)}
+                  historical.update(paths)
+                  for path in paths-current: missing[path].append((sha,ref))
+              print('INVENTORY_PROGRESS',min(start+30,len(snapshots)),len(snapshots),'missing',len(missing),flush=True)
+          rows=[]
+          for c in codes:
+              prefix=f'countries/{c}/sights/'
+              rows.append([c,sum(x.startswith(prefix) for x in current),sum(x.startswith(prefix) for x in historical),sum(x.startswith(prefix) for x in missing)])
+          print('COUNTRY_ROWS',json.dumps(rows,separators=(',',':')),flush=True)
+          for path,origins in sorted(missing.items()):
+              print('MISSING_RECORD',json.dumps([path,*origins[:3]],ensure_ascii=False),flush=True)
+          # Extract named deferrals without assuming that an old deferral remains outstanding.
+          blocks=[]
+          for p in sorted(pathlib.Path('methodology').rglob('*.md')):
+              if 'defer' not in p.name.lower() and 'backlog' not in p.name.lower():continue
+              content=p.read_text(errors='replace')
+              for m in re.finditer(r'(?im)^#{1,5} +[^\n]*(?:deferred|deferrals|remaining candidates|unresolved)[^\n]*\n',content):
+                  rest=content[m.end():]
+                  section=re.split(r'(?m)^#{1,5} +',rest,maxsplit=1)[0].strip()
+                  if section:blocks.append({'path':str(p),'heading':m.group().strip(),'text':section})
+          for b in blocks:print('DEFERRED_SECTION',json.dumps(b,ensure_ascii=False),flush=True)
+          print('INVENTORY_SUMMARY',json.dumps({'countries':len(codes),'current':len(current),'historical_unique':len(historical),'already_present':len(historical&current),'missing':len(missing),'snapshots':len(snapshots),'failed_refs':failed,'deferred_sections':len(blocks)}),flush=True)
+          pathlib.Path('/tmp/toptravellist-inventory.json').write_text(json.dumps({'base':base,'rows':rows,'missing':dict(missing),'failed_refs':failed,'deferred_sections':blocks},ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: toptravellist-backlog-inventory-1046
+          path: /tmp/toptravellist-inventory.json
