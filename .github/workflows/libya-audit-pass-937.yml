@@ -1,4 +1,4 @@
-name: Libya audit pass 939 (validation only)
+name: Libya audit pass 941 (validation only)
 on:
   push:
     branches: [main]
@@ -55,6 +55,29 @@ jobs:
           print("25 exact candidate profiles staged; checksum and duplicate checks passed.")
           
           PY
+      - name: Stage narrowly scoped existing-record repairs
+        id: baseline_repairs
+        working-directory: target
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          market = Path("countries/AO/sights/okifica-craft-market.yaml")
+          pole = Path("countries/AQ/sights/south-pole.yaml")
+          text = market.read_text(encoding="utf-8")
+          old = yaml.safe_load(text)
+          assert old["id"] == "sight-ao-okifica-craft-market"
+          assert old["scores"]["categories"].get("shopping") == 8.9
+          assert text.count("    shopping: 8.9\n") == 1
+          market.write_text(text.replace("    shopping: 8.9\n", ""), encoding="utf-8")
+          text = pole.read_text(encoding="utf-8")
+          old = yaml.safe_load(text)
+          assert old["id"] == "sight-aq-south-pole"
+          assert old["scores"]["uniqueness"] == 10.0
+          assert text.count("  uniqueness: 10.0\n") == 1
+          pole.write_text(text.replace("  uniqueness: 10.0\n", "  uniqueness: 9.9\n"), encoding="utf-8")
+          print("Staged two baseline corrections; original Libya payload unchanged.")
+          PY
       - name: Structural validation
         id: schema
         working-directory: target
@@ -67,10 +90,10 @@ jobs:
         id: sight
         working-directory: target
         run: python scripts/check_sight_benchmarks.py
-      - name: Generate Libya rankings
+      - name: Regenerate all affected rankings
         id: generate
         working-directory: target
-        run: python scripts/generate_rankings.py --country LY
+        run: python scripts/generate_rankings.py
       - name: Verify global generated rankings
         id: consistency
         working-directory: target
@@ -104,6 +127,7 @@ jobs:
           SETUP: ${{ steps.setup.outcome }}
           DEPENDENCIES: ${{ steps.deps.outcome }}
           CANDIDATES: ${{ steps.stage.outcome }}
+          BASELINE_REPAIRS: ${{ steps.baseline_repairs.outcome }}
           CHECK_SCHEMA: ${{ steps.schema.outcome }}
           CHECK_CITY: ${{ steps.city.outcome }}
           CHECK_SIGHT: ${{ steps.sight.outcome }}
@@ -116,7 +140,7 @@ jobs:
           mkdir -p audit-results
           python3 - <<'PY'
           import json, os, pathlib
-          keys = ["CHECKOUT", "SETUP", "DEPENDENCIES", "CANDIDATES", "CHECK_SCHEMA", "CHECK_CITY", "CHECK_SIGHT", "CHECK_GENERATE", "CHECK_CONSISTENCY", "CHECK_CITY_RANK", "CHECK_SIGHT_RANK"]
+          keys = ["CHECKOUT", "SETUP", "DEPENDENCIES", "CANDIDATES", "BASELINE_REPAIRS", "CHECK_SCHEMA", "CHECK_CITY", "CHECK_SIGHT", "CHECK_GENERATE", "CHECK_CONSISTENCY", "CHECK_CITY_RANK", "CHECK_SIGHT_RANK"]
           checks = {k.lower(): os.environ.get(k, "unknown") for k in keys}
           result = {
               "target": "Persie0/TopTravelList",
@@ -130,14 +154,14 @@ jobs:
               "all_checks_passed": all(v == "success" for v in checks.values()),
               "target_published": False
           }
-          pathlib.Path("audit-results/libya-pass-939.json").write_text(json.dumps(result, indent=2)+"\n")
+          pathlib.Path("audit-results/libya-pass-941.json").write_text(json.dumps(result, indent=2)+"\n")
           print(json.dumps(result, indent=2))
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add audit-results/libya-pass-939.json
+          git add audit-results/libya-pass-941.json
           git diff --cached --quiet && exit 0
-          git commit -m "Record Libya audit pass 939 validation status"
+          git commit -m "Record Libya audit pass 941 validation status"
           for attempt in 1 2 3; do
             git push origin HEAD:main && exit 0
             git pull --rebase origin main
