@@ -1,0 +1,97 @@
+name: Tunisia audit pass 961 (validate and publish)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tunisia-pass-960-integration.zip'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tunisia-audit-publication
+  cancel-in-progress: false
+jobs:
+  validate-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout Playground bundle
+        uses: actions/checkout@v4
+        with:
+          path: playground
+          persist-credentials: false
+      - name: Verify exact reviewed integration bundle
+        working-directory: playground
+        run: |
+          set -euo pipefail
+          echo 'fce5ca637f981932c999f2927e982671231cf3c0f8fef935c54bcb787b248ff3  tunisia-pass-960-integration.zip' | sha256sum --check
+      - name: Checkout target
+        uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          path: target
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: true
+      - name: Verify reviewed baseline
+        working-directory: target
+        run: test "$(git rev-parse HEAD)" = aba0a7cfea97d7fe4c1a2543b21e02f2bcbe945e
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install repository dependencies
+        run: python -m pip install -r target/requirements.txt
+      - name: Integrate exact reviewed bundle and run all validators
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import pathlib, re, zipfile
+          p = pathlib.Path("playground/tunisia-pass-960-integration.zip")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              names = z.namelist()
+              assert len(names) == len(set(names)) == 93
+              assert sum(bool(re.fullmatch(r"countries/TN/sights/[a-z0-9-]+\.yaml", x)) for x in names) == 72
+              assert sum(bool(re.fullmatch(r"methodology/reviews/TN/sights-pass[0-9]+\.md", x)) for x in names) == 16
+              assert all(re.fullmatch(r"countries/TN/sights/[a-z0-9-]+\.yaml|methodology/reviews/TN/sights-pass[0-9]+\.md", x) or x in {"apply_tunisia.py","benchmarks-pass959.csv","review-index-append.md","validation-pass960.json","candidate-rankings.csv"} for x in names)
+              pathlib.Path("apply_tunisia.py").write_bytes(z.read("apply_tunisia.py"))
+          PY
+          python apply_tunisia.py target playground/tunisia-pass-960-integration.zip
+      - name: Check scope, IDs, count and publication prerequisites
+        working-directory: target
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import pathlib, re, subprocess, zipfile, yaml
+          with zipfile.ZipFile("../playground/tunisia-pass-960-integration.zip") as z:
+              expected = {p for p in z.namelist() if p.startswith("countries/TN/sights/") or p.startswith("methodology/reviews/TN/sights-pass")}
+              for p in expected:
+                  assert pathlib.Path(p).read_bytes() == z.read(p), p
+          changed = set(subprocess.check_output(["git","diff","--name-only"], text=True).splitlines())
+          changed |= set(subprocess.check_output(["git","ls-files","--others","--exclude-standard"], text=True).splitlines())
+          required = expected | {"countries/TN/sights.md","methodology/reviews/TN/sights.md","README.md"}
+          assert required <= changed, required - changed
+          assert changed <= required, changed - required
+          files = list(pathlib.Path("countries/TN/sights").glob("*.yaml"))
+          ids = [yaml.safe_load(p.read_text())["id"] for p in files]
+          assert len(files) == len(set(ids)) == 131
+          assert "**131 ranked**" in pathlib.Path("countries/TN/sights.md").read_text()
+          PY
+          git diff --check
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          git add countries/TN/sights countries/TN/sights.md methodology/reviews/TN README.md
+          git diff --cached --check
+          git diff --cached --stat
+      - name: Publish validated Tunisia records without force
+        working-directory: target
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Audit Tunisia: add 72 individually reviewed attractions' -m 'Passes 945–960; preserve provisional evidence statuses and existing reviews. Schema, city and sight benchmarks, generated ranking consistency and worldwide top 60 reports passed.'
+          git push origin HEAD:refs/heads/main
+          echo "Published target commit: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tunisia: 59 → 131 attractions" >> "$GITHUB_STEP_SUMMARY"
