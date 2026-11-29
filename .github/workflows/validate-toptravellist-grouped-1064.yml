@@ -1,0 +1,58 @@
+name: Validate and publish TopTravelList grouped backlog 1064
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/validate-toptravellist-grouped-1064.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: audit/grouped-backlog-1064
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Verify input and regenerate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = fa62a348a8ba6715633665c0fa2bf8903e8dc0cf
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = 473c8280423ef53ae3db61a1d029424582502956
+          python - <<'PY'
+          from pathlib import Path
+          for code in ('KM','SC','RE'):
+              p = Path('methodology/reviews') / code / 'sights.md'
+              text = p.read_text()
+              assert 'sights-pass-1064.md' not in text
+              p.write_text(text.rstrip() + '\n\n- [Pass 1064 individual reviews](sights-pass-1064.md)\n')
+          p = Path('methodology/reviews/major-omission-screening.md')
+          text = p.read_text()
+          assert 'Pass 1064' not in text
+          p.write_text(text.rstrip() + '\n\n## Pass 1064 — Indian Ocean\n\n- SC, KM, RE, IO: [four-territory short screening](worldwide-major-omission-pass-1064.md). Five new records, including the six-medina Comorian ensemble and sacred landscape, plus three hikes. IO scope candidates remain open. Fresh screened count 59/250 upon publication. Not exhaustive.\n')
+          PY
+          python scripts/generate_rankings.py
+      - run: python scripts/validate.py
+      - run: python scripts/check_city_benchmarks.py
+      - run: python scripts/check_sight_benchmarks.py
+      - run: python scripts/generate_rankings.py --check
+      - run: python scripts/rank.py --kind cities --limit 60
+      - run: python scripts/rank.py --kind sights --limit 60
+      - name: Publish validated changes by fast-forward only
+        run: |
+          set -euo pipefail
+          git config user.name "TopTravelList audit"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add countries README.md methodology/reviews
+          git commit -m "Regenerate rankings and index pass 1064 reviews"
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = 473c8280423ef53ae3db61a1d029424582502956
+          git push origin HEAD:refs/heads/main
+          git rev-parse HEAD
