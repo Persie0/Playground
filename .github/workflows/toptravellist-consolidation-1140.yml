@@ -1,0 +1,88 @@
+name: TopTravelList consolidation 1140
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1140.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Integrate Australian convict components and Napa Valley railway
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge --ff-only origin/main
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, yaml
+          from pathlib import Path
+          rows=json.loads(r'''[{"c":"AU","slug":"port-arthur-historic-site","name":"Port Arthur Historic Site Convict Settlement and Harbour","lat":-43.148,"lon":147.85,"v":[9.1,9.2,9.4,9.1,9.3],"cats":{"history":9.4,"culture":9.3,"architecture":9.1,"photography":9.1},"source":"https://portarthur.org.au/what-to-do/","source2":"https://www.discovertasmania.com.au/things-to-do/heritage-and-history/portarthurhistoricsite/","scope":"Individual UNESCO component 1306-008, historic buildings, penitentiary, separate prison, church, house museums and harbour interpretation. Published UNESCO coordinates https://whc.unesco.org/en/list/1306/maps/ S43 8 52.8 E147 51 0; rounded decimal. Not all Australian Convict Sites or unrelated coastal cruise.","why":["Coherent large-scale ruins, surviving buildings and striking harbour setting.","Exceptionally intact convict settlement with distinct penal institutions in a single landscape.","Internationally significant evidence of transportation, forced labour and colonial penal systems; one component, not entire serial property's significance.","Independent official and destination tourism descriptions establish extensive interpretation, museums, guided tours and harbour excursion.","More than 30 buildings and ruins across a large interpreted site support substantial depth."],"peers":["AU/australian-convict-sites","US/eastern-state","US/alcatraz-island","GB/tower-of-london"],"comparisons":["Serial aggregate has dispersed components and lower impact/experience; this rating evaluates one unusually rich visit only.","Eastern State is a concentrated institution with distinctive radial architecture; Port Arthur is broader settlement, stronger significance and depth, slightly lower uniqueness.","Alcatraz has iconic island context but less extensive surviving settlement and interpretive breadth.","Tower of London has broader globally consequential royal and military history, stronger monumental architecture, higher overall."],"catwhy":"History and culture reflect penal and colonial interpretation; architecture and photography reflect surviving buildings and harbour landscape.","challenge":"90+ review: UNESCO component-specific geography and international significance, official operating institution plus state tourism corroboration, four actual global scores. No dimension or category 9.5+ or 10. Aggregate not inherited. Respectful treatment of coercion and suffering.","total":92.05},{"c":"AU","slug":"fremantle-prison","name":"Fremantle Prison Convict Heritage and Guided Tours","lat":-32.055,"lon":115.753611,"v":[8.9,9.1,9.3,9.2,9.1],"cats":{"history":9.4,"culture":9.2,"architecture":9.1,"adventure":9},"source":"https://fremantleprison.com.au/about/","source2":"https://fremantleprison.com.au/tours/tunnels-tour/","scope":"Individual UNESCO component 1306-011, preserved convict-built prison buildings and guided interpretation of convict and later prison history, including tunnel tour as component. UNESCO map https://whc.unesco.org/en/list/1306/maps/ S32 3 18 E115 45 13. Tourism Australia https://www.australia.com/en/things-to-do/nature-and-national-parks/unesco-world-heritage-sites.html independently corroborates visitation. No claims of unrestricted entry.","why":["Substantial historic prison buildings and interiors; less panoramic than island or settlement landscape.","Convict-built structures, long incarceration history and interpreted subterranean tunnels distinguish the institution.","Material evidence of penal transportation and later Western Australian incarceration; one World Heritage component.","Multiple documented thematic tours and guided interpretation provide strong visitor engagement.","Prison buildings, exhibitions, multiple historical periods and underground engineering support broad interpretation within one institution."],"peers":["AU/australian-convict-sites","US/eastern-state","US/alcatraz-island","NC/fort-teremba"],"comparisons":["Serial aggregate documents multiple dispersed components but Fremantle offers focused intensive tours.","Eastern State has stronger architectural distinctiveness and slightly higher uniqueness; Fremantle has broader chronological operation and tour variety.","Alcatraz has distinctive island setting, but Fremantle has stronger heritage continuity and more guided formats.","Fort Teremba has important colonial penal heritage but more limited surviving prison infrastructure and tour breadth."],"catwhy":"History and culture reflect documented penal heritage; architecture reflects prison structures; adventure limited to established guided underground experience.","challenge":"90+ review: UNESCO maps and property documentation plus operator and national tourism sources, four actual worldwide benchmarks. No 9.5+ or 10. No access or safety deductions.","total":90.95},{"c":"US","slug":"napa-valley-wine-train","name":"Napa Valley Wine Train Historic Railway and Dining Journey","lat":38.3024,"lon":-122.28362,"v":[8.7,8.9,8.4,9.1,8.6],"cats":{"food":9.3,"relaxation":9.1,"photography":9,"culture":8.8},"source":"https://www.winetrain.com/about-the-wine-train/","source2":"https://www.visitnapavalley.com/blog/post/unique-wine-tours-napa-valley/","scope":"Defined historic excursion railway, restored railcars, vineyard scenery and culinary experience; not entire wine region or all wineries. Representative station/attraction point https://mapcarta.com/26243486; official address https://www.winetrain.com/contact/.","why":["Vineyard scenery and historic railcar interiors.","Combination of restored railway and dining experience.","Regional railroad and winemaking heritage, below internationally significant wine landscapes.","Sustained rail journey, scenery and culinary interpretation.","Multi-hour journey but focused route, not whole region."],"peers":["ZA/cape-winelands","PT/douro-valley","FR/cite-du-vin-bordeaux","FR/hameau-duboeuf"],"comparisons":["Cape Winelands offers wider regional experience and greater depth.","Douro internationally significant terraced cultural landscape, much larger scope.","Cité du Vin offers deeper wine heritage museum interpretation.","Comparable focused wine heritage experience, different delivery format."],"catwhy":"Food reflects culinary component, relaxation and photography reflect scenic ride, culture reflects wine and rail history.","challenge":"Below 90; no 9.5+ or 10; no inherited rating from generic valley.","total":87.4}]''')
+          dims=['impact','uniqueness','significance','experience','depth']
+          for r in rows:
+              c,slug=r['c'],r['slug']
+              p=Path(f'countries/{c}/sights/{slug}.yaml')
+              assert not p.exists(), f'Already exists: {p}'
+              ident=f'sight-{c.lower()}-{slug}'
+              for f in p.parent.glob('*.yaml'):
+                  existing=yaml.safe_load(f.read_text())
+                  assert existing['id']!=ident
+                  assert existing['name'].casefold()!=r['name'].casefold()
+              rec={'id':ident,'name':r['name'],'location':{'country_code':c,'latitude':r['lat'],'longitude':r['lon']},'scores':dict(zip(dims,r['v'])) | {'categories':r['cats']}}
+              assert abs(sum(v*w for v,w in zip(r['v'],[3,2.5,2,1.5,1]))-r['total'])<1e-6
+              p.write_text(yaml.safe_dump(rec,sort_keys=False,allow_unicode=True))
+              d=Path(f'methodology/reviews/{c}')
+              f=d/'sights.md'
+              assert f.exists()
+              t=f.read_text()
+              assert ident not in t
+              lines=[f'\n## {ident} — {r["name"]} — 2026-11-29', '',f'- [YAML](../../../{p}) · Action: new · **source-linked-unverified** (source-linked identity and scope; representative coordinates rather than surveyed routes; scores editorial).',f'- Scope and location: {r["scope"]} {r["lat"]}, {r["lon"]}.',f'- Evidence: [primary source]({r["source"]}) and [additional source]({r["source2"]}), source links for named scope and representative location; Institutional, governmental and tourism sources linked; representative location points and limitations noted.', '- Worldwide peers (I/U/S/E/D):']
+              for peer,cmp in zip(r['peers'],r['comparisons']):
+                  pc,ps=peer.split('/')
+                  pp=Path(f'countries/{pc}/sights/{ps}.yaml')
+                  x=yaml.safe_load(pp.read_text())
+                  v=[x['scores'][k] for k in dims]
+                  lines.append(f'  - [{x["name"]} ({pc})](../../../{pp}) — '+ ' / '.join(map(str,v))+f' ({sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100). {cmp}')
+              for k,v,why in zip(dims,r['v'],r['why']): lines.append(f'- {k.capitalize()} {v}: {why}')
+              lines.extend([f'- Categories: '+', '.join(f'{k}:{v}' for k,v in r['cats'].items())+'. '+r.get('catwhy','Culture reflects living ritual, history historical continuity, photography visual composition.'),f'- Computed overall: {r["total"]:.2f}/100.',f'- High-score challenge: {r["challenge"]}','- Remaining gaps: scores remain editorial; coordinate anchor represents the named monument, not a complete route. No current access or safety deductions.','- Historical candidate: [discovery backlog](../../missing-sights-backlog.md).',''])
+              f.write_text((t.rstrip()+'\n'+'\n'.join(lines)).rstrip()+'\n')
+          
+          
+          
+          
+          
+          
+          
+          
+          report=['# Worldwide consolidation pass 1140','','Three independently scoped attractions. Both Australian 90+ candidates have component-level UNESCO location evidence, operator and tourism corroboration, five-field rationales and four worldwide peer comparisons. Existing serial aggregate remains unchanged. Napa Valley resolved through the independently defined heritage railway, not a generic region.','']
+          for r in rows:
+              report.append(f"- [{r['name']}](../../countries/{r['c']}/sights/{r['slug']}.yaml): {r['total']:.2f}/100")
+          report.extend(['','Sources: [UNESCO component maps](https://whc.unesco.org/en/list/1306/maps/), [Port Arthur](https://portarthur.org.au/what-to-do/), [Discover Tasmania](https://www.discovertasmania.com.au/things-to-do/heritage-and-history/portarthurhistoricsite/), [Fremantle Prison](https://fremantleprison.com.au/about/), [Tourism Australia](https://www.australia.com/en/things-to-do/nature-and-national-parks/unesco-world-heritage-sites.html), [Napa Valley Wine Train](https://www.winetrain.com/about-the-wine-train/), [Visit Napa Valley](https://www.visitnapavalley.com/blog/post/unique-wine-tours-napa-valley/).','', 'No closure, safety or accessibility deductions; scores editorial and source-linked, not fully independent claim-level verification. No old scores revised.'])
+          out=Path('methodology/reviews/worldwide-consolidation-pass-1140.md')
+          assert not out.exists()
+          out.write_text('\n'.join(report)+'\n')
+          
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md countries/US countries/AU methodology
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Integrate Port Arthur, Fremantle Prison and Napa Valley Wine Train'
+          git push origin HEAD:refs/heads/main
