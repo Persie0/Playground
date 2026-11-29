@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/Toothfairy
-          ref: 5c767a2156e31eb5312d12ba7d9cfdc1a635d414
+          ref: 160190f30982dcdbbfaae971b7999ea76c9650dd
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: private-source
@@ -91,7 +91,10 @@ jobs:
           app=app.persie0.toothfairy.nativepreview
           "$adb" shell pm clear "$app"
           "$adb" shell pm grant "$app" android.permission.CAMERA
-          "$adb" shell am instrument -w -r "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/toothfairy-ui-tests.log" 2>&1 || true
+          "$adb" logcat -c
+          timeout 240 "$adb" shell am instrument -w -r "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/toothfairy-ui-tests.log" 2>&1 || true
+          "$adb" logcat -d -b crash -v threadtime >"$RUNNER_TEMP/toothfairy-crash.log" 2>&1 || true
+          "$adb" logcat -d -v threadtime AndroidRuntime:E libc:F DEBUG:F Filament:E '*:S' >"$RUNNER_TEMP/toothfairy-renderer.log" 2>&1 || true
           mkdir -p "$RUNNER_TEMP/toothfairy-private-screens"
           for name in home prepare ring call ended; do
             "$adb" exec-out run-as "$app" cat "files/parity-$name.png" >"$RUNNER_TEMP/toothfairy-private-screens/$name.png" 2>/dev/null || rm -f "$RUNNER_TEMP/toothfairy-private-screens/$name.png"
@@ -115,12 +118,13 @@ jobs:
               if lines: files["android-compiler.txt"]="\n".join(lines[:100]).encode()
           tests=root/"toothfairy-ui-tests.log"
           if tests.exists(): files["android-ui-tests.txt"]=tests.read_bytes()[:100000]
-          for name in ("toothfairy-emulator.log","toothfairy-emulator-setup.log"):
+          for name in ("toothfairy-emulator.log","toothfairy-emulator-setup.log","toothfairy-crash.log","toothfairy-renderer.log"):
               f=root/name
               if f.exists(): files[name]=f.read_bytes()[-100000:]
           for f in (root/"toothfairy-private-screens").glob("*.png"):
               data=f.read_bytes()
-              if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data)<5_000_000: files["android-"+f.name]=data
+              if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data)<600_000:
+                  files["android-"+f.name+".b64"]=base64.b64encode(data)
           for name,data in files.items():
               path="ci-diagnostics/"+run+"-"+name
               payload=json.dumps({"message":"Record private Toothfairy emulator evidence","branch":"ci/native-parity-diagnostics","content":base64.b64encode(data).decode()}).encode()
