@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/Toothfairy
-          ref: 9caa055d572d8610af05dc4ddbace3bbd3cc32e5
+          ref: 5c767a2156e31eb5312d12ba7d9cfdc1a635d414
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: private-source
@@ -58,7 +58,14 @@ jobs:
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install 'system-images;android-33;google_apis;x86_64' 'emulator' 'platform-tools' >"$RUNNER_TEMP/toothfairy-emulator-setup.log" 2>&1
-          echo no | "${ANDROID_HOME}/cmdline-tools/latest/bin/avdmanager" create avd --force --name fairy-parity --package 'system-images;android-33;google_apis;x86_64' --device pixel_6
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/fairy-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "${ANDROID_HOME}/cmdline-tools/latest/bin/avdmanager" create avd --force --name fairy-parity --package 'system-images;android-33;google_apis;x86_64' --device pixel_6 --path "$ANDROID_AVD_HOME/fairy-parity.avd" >>"$RUNNER_TEMP/toothfairy-emulator-setup.log" 2>&1
+          test -f "$ANDROID_AVD_HOME/fairy-parity.avd/config.ini"
+          # Explicit locator ensures both SDK tools resolve the same AVD home.
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-33\n' "$ANDROID_AVD_HOME/fairy-parity.avd" >"$ANDROID_AVD_HOME/fairy-parity.ini"
+          "${ANDROID_HOME}/emulator/emulator" -list-avds | grep -Fx fairy-parity
       - name: Execute UI tests on Android emulator
         working-directory: private-source/kotlin
         run: |
@@ -71,9 +78,9 @@ jobs:
           "$emulator" -avd fairy-parity -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-front emulated -camera-back emulated >"$RUNNER_TEMP/toothfairy-emulator.log" 2>&1 &
           pid=$!
           trap '"$adb" emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
-          timeout 600 "$adb" wait-for-device
           for i in $(seq 1 120); do
-            if [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then echo 'Emulator process exited before boot.'; exit 1; fi
+            if [ "$(timeout 5 "$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then break; fi
             sleep 5
           done
           test "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1
