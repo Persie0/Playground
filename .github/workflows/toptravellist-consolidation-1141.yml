@@ -1,0 +1,95 @@
+name: TopTravelList consolidation 1141
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1141.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Integrate three British national museums and reconcile Western European queue
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge --ff-only origin/main
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, yaml
+          from pathlib import Path
+          rows=json.loads(r'''[{"c":"GB","slug":"science-museum-london","name":"Science Museum London","lat":51.4975,"lon":-0.17472,"v":[9.1,9.2,9.4,9.3,9.4],"cats":{"history":9.4,"culture":9.3,"family":9.4},"source":"https://collection.sciencemuseumgroup.org.uk/search/museum/science-museum","source2":"https://www.visitlondon.com/things-to-do/place/52747-science-museum","scope":"South Kensington museum only, scientific and technological collections, medicine, spaceflight and interactive galleries; excludes other Science Museum Group institutions and adjacent museums. Representative building coordinates https://en.wikipedia.org/wiki/Science_Museum,_London.","why":["Large-scale scientific exhibits and notable original objects create strong visual and intellectual impact.","Combination of major medical collections, scientific instruments and spaceflight objects supports distinctiveness.","Important original objects illuminate the history of scientific discovery and technology.","Documented multiple galleries and interactive science experiences provide sustained engagement.","Wide disciplinary range across medicine, communications, engineering and other sciences."],"peers":["DE/deutsches-museum","GB/natural-history-museum","GB/victoria-albert","US/national-air-and-space-museum-dc"],"comparisons":["Deutsches Museum is similarly broad with deeper engineering scope; Science Museum emphasizes globally important medical and scientific collections.","Comparable scale of interpretation; natural history has different scientific focus.","V&A has deeper decorative arts collections and different cultural significance.","National Air and Space Museum is more specialized in aviation and spaceflight; London museum covers multiple scientific disciplines."],"catwhy":"History and culture reflect scientific heritage; family reflects interactive educational galleries.","challenge":"90+ review: institutional collections and London tourism corroborate scope, published coordinate reference, four actual international scores. No dimension or category above 9.4; no credit for inaccessible objects.","total":92.45},{"c":"GB","slug":"national-museum-of-scotland","name":"National Museum of Scotland Edinburgh","lat":55.94706,"lon":-3.18953,"v":[9,9.1,9.2,9.2,9.4],"cats":{"history":9.4,"culture":9.3,"family":9.3,"nature":9},"source":"https://www.nms.ac.uk/national-museum-of-scotland/see-and-do/explore-the-galleries","source2":"https://edinburgh.org/point-of-interest/national-museum-of-scotland/","scope":"Chambers Street museum, Scottish archaeology and history, natural world, science and technology, world cultures and Grand Gallery. Excludes National War Museum and other separate campuses. Representative map coordinates https://mapcarta.com/35967588 and https://aroundus.com/p/12838468-national-museum-of-scotland.","why":["Grand Gallery architecture and impressive multidisciplinary displays.","Strong Scottish national collection combined with international exhibits.","Major Scottish archaeological and cultural heritage and internationally relevant scientific objects.","Extensive visitor galleries across several disciplines and family interpretation.","Dozens of galleries covering many distinct subjects support substantial depth."],"peers":["GB/british-museum","GB/victoria-albert","CA/royal-ontario-museum","GB/edinburgh-castle"],"comparisons":["British Museum has much greater world archaeological significance.","V&A has exceptional design specialization; Scotland museum broader science and national history.","Comparable encyclopedic museum scope and depth.","Castle has more iconic architectural setting, museum has more extensive collections."],"catwhy":"History and culture reflect Scottish and international collections, family reflects broad interpretive galleries, nature reflects natural world collection.","challenge":"90+ review: official museum gallery and city tourism pages substantiate scope; published map location; four existing international peers; no 9.5+ category or core score.","total":91.35},{"c":"GB","slug":"imperial-war-museum-london","name":"Imperial War Museum London Conflict and Social History Collections","lat":51.496009,"lon":-0.108328,"v":[9,9.2,9.4,9.1,9.3],"cats":{"history":9.4,"culture":9.2},"source":"https://www.iwm.org.uk/visits/iwm-london","source2":"https://www.royal.uk/duchess-cambridge-visited-imperial-war-museum-open-two-new-galleries","scope":"London museum's historical interpretation, original objects, testimony and galleries on war and civilian experiences including the Holocaust; excludes other IWM branches. Representative museum location from research dataset https://museweb.dcs.bbk.ac.uk/Museum/mm.aim.0467 and heritage listing https://britishlistedbuildings.co.uk/101385640-imperial-war-museum-cathedrals-ward. Respectful treatment of victims and consequences.","why":["Substantial original exhibits and personal testimony produce serious historical impact.","Combined modern conflict, civilian experience and Holocaust galleries provide a distinctive interpretive scope.","National collections document internationally consequential modern history.","Multiple well-developed historical galleries support meaningful learning.","Different periods, social histories, documents and objects support sustained study."],"peers":["FR/invalides-army-museum","US/holocaust-memorial-museum","US/national-wwi-museum","GB/british-museum"],"comparisons":["Invalides emphasizes French military history and monumental architecture, IWM broader civilian and modern conflict scope.","Holocaust museum offers deeper specialist focus; IWM wider chronological scope.","WWI museum concentrates on one major period; IWM spans multiple conflicts.","British Museum broader archaeological and cultural reach."],"catwhy":"History and culture reflect documentary and social history, not glorification of violence.","challenge":"90+ review: museum institution and independent official opening documentation corroborate galleries, research dataset and heritage listing locate site, four international peers; no 9.5+ ratings.","total":91.75}]''')
+          dims=['impact','uniqueness','significance','experience','depth']
+          for r in rows:
+              c,slug=r['c'],r['slug']
+              p=Path(f'countries/{c}/sights/{slug}.yaml')
+              assert not p.exists(), f'Already exists: {p}'
+              ident=f'sight-{c.lower()}-{slug}'
+              for f in p.parent.glob('*.yaml'):
+                  existing=yaml.safe_load(f.read_text())
+                  assert existing['id']!=ident
+                  assert existing['name'].casefold()!=r['name'].casefold()
+              rec={'id':ident,'name':r['name'],'location':{'country_code':c,'latitude':r['lat'],'longitude':r['lon']},'scores':dict(zip(dims,r['v'])) | {'categories':r['cats']}}
+              assert abs(sum(v*w for v,w in zip(r['v'],[3,2.5,2,1.5,1]))-r['total'])<1e-6
+              p.write_text(yaml.safe_dump(rec,sort_keys=False,allow_unicode=True))
+              d=Path(f'methodology/reviews/{c}')
+              f=d/'sights.md'
+              assert f.exists()
+              t=f.read_text()
+              assert ident not in t
+              lines=[f'\n## {ident} — {r["name"]} — 2026-11-29', '',f'- [YAML](../../../{p}) · Action: new · **source-linked-unverified** (source-linked identity and scope; representative coordinates rather than surveyed routes; scores editorial).',f'- Scope and location: {r["scope"]} {r["lat"]}, {r["lon"]}.',f'- Evidence: [primary source]({r["source"]}) and [additional source]({r["source2"]}), source links for named scope and representative location; Institutional, governmental and tourism sources linked; representative location points and limitations noted.', '- Worldwide peers (I/U/S/E/D):']
+              for peer,cmp in zip(r['peers'],r['comparisons']):
+                  pc,ps=peer.split('/')
+                  pp=Path(f'countries/{pc}/sights/{ps}.yaml')
+                  x=yaml.safe_load(pp.read_text())
+                  v=[x['scores'][k] for k in dims]
+                  lines.append(f'  - [{x["name"]} ({pc})](../../../{pp}) — '+ ' / '.join(map(str,v))+f' ({sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100). {cmp}')
+              for k,v,why in zip(dims,r['v'],r['why']): lines.append(f'- {k.capitalize()} {v}: {why}')
+              lines.extend([f'- Categories: '+', '.join(f'{k}:{v}' for k,v in r['cats'].items())+'. '+r.get('catwhy','Culture reflects living ritual, history historical continuity, photography visual composition.'),f'- Computed overall: {r["total"]:.2f}/100.',f'- High-score challenge: {r["challenge"]}','- Remaining gaps: scores remain editorial; coordinate anchor represents the named monument, not a complete route. No current access or safety deductions.','- Historical candidate: [discovery backlog](../../missing-sights-backlog.md).',''])
+              f.write_text((t.rstrip()+'\n'+'\n'.join(lines)).rstrip()+'\n')
+          
+          
+          
+          
+          
+          
+          
+          
+          
+          groups=json.loads("{\"GB\":\"buckingham-palace tower-bridge-exhibition white-cliffs-of-dover westminster science-museum-london national-museum-of-scotland imperial-war-museum-london\",\"FR\":\"musee-orangerie musee-rodin centre-pompidou invalides-army-museum pantheon-paris sainte-chapelle arc-de-triomphe disneyland-park-paris chateau-des-baux carrieres-lumieres\",\"DE\":\"museum-island deutsches-museum europa-park phantasialand rakotzbrucke\",\"IT\":\"borghese-gallery capitoline-museums pinacoteca-brera blue-grotto-capri\",\"ES\":\"picasso-museum-barcelona picasso-museum-malaga dali-theatre-museum city-arts-sciences portaventura-world caminito-del-rey bernabeu-tour montserrat\"}")
+          report=['# Worldwide consolidation pass 1141','','Five Western European historical raw-name queues screened. Three UK national museums independently reviewed and added. France and Italy named candidates mapped; Westminster Abbey and Pergamon parent scope requires further component review. No old ratings revised.','', 'Outstanding: Germany Pergamon Museum independent institution (Museum Island parent present), Alte Nationalgalerie, Checkpoint Charlie, BMW Welt, Porsche Museum, Mercedes-Benz Museum; Spain BIOPARC Valencia and Camp Nou museum/tour. Broader Les Baux village versus castle scope may need separate assessment.','']
+          for c,slugs in groups.items():
+              report.append('## '+c)
+              for slug in slugs.split():
+                  p=Path(f'countries/{c}/sights/{slug}.yaml')
+                  r=yaml.safe_load(p.read_text())
+                  v=[r['scores'][k] for k in dims]
+                  report.append(f"- [{r['name']}](../../{p}): {sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100")
+              report.append('')
+          out=Path('methodology/reviews/worldwide-consolidation-pass-1141.md')
+          assert not out.exists()
+          out.write_text('\n'.join(report)+'\n')
+          
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md countries/GB methodology
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Integrate three British national museums and map Western European queue'
+          git push origin HEAD:refs/heads/main
