@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/Toothfairy
-          ref: 7c2685d8a6c260fb6cf5f9b996737aa417051496
+          ref: 17f9c3c4c77111f9701291bcbcf5afa914359751
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: private-source
@@ -55,4 +55,43 @@ jobs:
               if term.lower() in s.lower(): print(term)
           PY
           rm -f "$RUNNER_TEMP/native-android.log"
+          exit "$status"
+  ios:
+    needs: android
+    if: always()
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/Toothfairy
+          ref: 17f9c3c4c77111f9701291bcbcf5afa914359751
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-source
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Generate project and compile iOS
+        working-directory: private-source/swift
+        shell: bash
+        run: |
+          set +e
+          (xcodegen generate && xcodebuild -project ToothfairyNative.xcodeproj -scheme ToothfairyNative -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing) > "$RUNNER_TEMP/native-ios.log" 2>&1
+          status=$?
+          set -e
+          python3 - "$RUNNER_TEMP/native-ios.log" <<'PY'
+          import re,sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text(errors="replace")
+          for line in s.splitlines():
+              m=re.search(r"([A-Za-z0-9_]+\.swift):(\d+):\d+: error:",line)
+              if m:
+                  category=next((x for x in ["has no member","cannot find","cannot convert","missing argument","extra argument","ambiguous","unavailable","does not conform","actor-isolated","cannot infer","incorrect argument label"] if x.lower() in line.lower()),"compiler diagnostic")
+                  print(f"{m.group(1)}:{m.group(2)}: {category}")
+          for term in ["BUILD SUCCEEDED","BUILD FAILED","TEST BUILD SUCCEEDED","TEST BUILD FAILED","Could not resolve package dependencies","No such module","The following build commands failed"]:
+              if term.lower() in s.lower(): print(term)
+          PY
+          rm -f "$RUNNER_TEMP/native-ios.log"
           exit "$status"
