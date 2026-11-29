@@ -1,0 +1,99 @@
+name: TopTravelList consolidation 1137
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1137.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconcile heritage backlog and add two distinct attractions
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 24); do
+            git fetch origin main
+            git merge --ff-only origin/main
+            if test -f methodology/reviews/worldwide-consolidation-pass-1136.md; then break; fi
+            sleep 10
+          done
+          test -f methodology/reviews/worldwide-consolidation-pass-1136.md
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, yaml
+          from pathlib import Path
+          rows=json.loads(r'''[{"c":"MA","slug":"marrakech-museum-dar-menebhi","name":"Marrakech Museum and Dar Menebhi Palace","lat":31.6312,"lon":-7.9868,"v":[8.7,8.6,8.8,8.6,8.3],"cats":{"architecture":9.1,"culture":9.1,"history":8.8,"photography":8.9},"source":"https://www.visitmarrakech.com/en/listing/musee-de-marrakech-fondation-omar-benjelloun/","source2":"https://www.visitmarrakech.com/en/the-7-must-see-museums-of-marrakech-al-bahja/","scope":"Dar Menebhi Palace interiors and Moroccan art museum; distinct from medina-wide scope, Dar Si Said and Maison de la Photographie. Representative published palace coordinates https://en.wikipedia.org/wiki/Marrakech_Museum.","why":["Decorative courtyard and historic interiors give strong visual impact.","Distinctive palace museum, with comparable Moroccan historic interiors.","Moroccan art and restored palace heritage.","Combined architectural and collection experience.","Focused palace and museum rather than extensive national collection."],"peers":["MA/dar-si-said-weaving-museum","MA/marrakech-photography-museum","MA/chefchaouen-kasbah","MA/yves-saint-laurent-museum"],"comparisons":["Similar historic museum architecture, different collection focus.","Specialist photographic rather than decorative art collection.","Historic fortified complex and smaller museum.","Modern specialist fashion museum with different architecture."],"total":86.4,"catwhy":"Architecture and photography reflect palace interiors; culture and history reflect the collections.","challenge":"Below 90; no 9.5+ or 10. No inheritance from medina score."},{"c":"DE","slug":"kromlau-rhododendron-landscape-park","name":"Kromlau Rhododendron Landscape Park and Basalt Garden Features","lat":51.53522,"lon":14.63268,"v":[8.5,8.6,8.3,8.6,8.4],"cats":{"nature":8.8,"photography":9.1,"architecture":8.6,"relaxation":8.8},"source":"https://www.parkverbund.eu/en/the-parks/kromlau-rhododendron-park.html","source2":"https://www.sachsen-tourismus.de/poi/rhododendronpark-kromlau-mit-rakotzbruecke","scope":"Broader nineteenth-century landscape park, planting, paths and additional basalt ensembles, not a second bridge-only entry. State heritage inventory https://denkmalliste.denkmalpflege.sachsen.de/CardoMap/Denkmalliste_Report.aspx?HIDA_Nr=09303000; representative park point https://kokai.app/en/paises/europa/alemania/parque-de-azaleas-y-rododendros-de-kromlau/.","why":["Seasonal flowering landscape and romantic garden structures.","Combination of rhododendrons and unusual basalt features.","Regional nineteenth-century landscape design heritage.","Varied garden walks and seasonal planting.","Wider landscape beyond bridge, but less extensive than major historic garden estates."],"peers":["DE/rakotzbrucke","DE/muskauer-park","DE/dessau-worlitz","DE/wilhelmshohe"],"comparisons":["Focused iconic bridge, not the broader park.","More extensive internationally significant designed landscape.","Larger historic garden ensemble with greater heritage depth.","More monumental designed landscape and architecture."],"total":84.9,"catwhy":"Photography and nature reflect planting and rock features; architecture reflects built garden ensembles; relaxation reflects walks.","challenge":"Below 90; no 9.5+ or 10. Existing bridge score unchanged."}]''')
+          dims=['impact','uniqueness','significance','experience','depth']
+          for r in rows:
+              c,slug=r['c'],r['slug']
+              p=Path(f'countries/{c}/sights/{slug}.yaml')
+              assert not p.exists(), f'Already exists: {p}'
+              ident=f'sight-{c.lower()}-{slug}'
+              for f in p.parent.glob('*.yaml'):
+                  existing=yaml.safe_load(f.read_text())
+                  assert existing['id']!=ident
+                  assert existing['name'].casefold()!=r['name'].casefold()
+              rec={'id':ident,'name':r['name'],'location':{'country_code':c,'latitude':r['lat'],'longitude':r['lon']},'scores':dict(zip(dims,r['v'])) | {'categories':r['cats']}}
+              assert abs(sum(v*w for v,w in zip(r['v'],[3,2.5,2,1.5,1]))-r['total'])<1e-6
+              p.write_text(yaml.safe_dump(rec,sort_keys=False,allow_unicode=True))
+              d=Path(f'methodology/reviews/{c}')
+              f=d/'sights.md'
+              assert f.exists()
+              t=f.read_text()
+              assert ident not in t
+              lines=[f'\n## {ident} — {r["name"]} — 2026-11-29', '',f'- [YAML](../../../{p}) · Action: new · **source-linked-unverified** (source-linked identity and scope; representative coordinates rather than surveyed routes; scores editorial).',f'- Scope and location: {r["scope"]} {r["lat"]}, {r["lon"]}.',f'- Evidence: [primary source]({r["source"]}) and [additional source]({r["source2"]}), source links for named scope and representative location; Institutional, governmental and tourism sources linked; representative location points and limitations noted.', '- Worldwide peers (I/U/S/E/D):']
+              for peer,cmp in zip(r['peers'],r['comparisons']):
+                  pc,ps=peer.split('/')
+                  pp=Path(f'countries/{pc}/sights/{ps}.yaml')
+                  x=yaml.safe_load(pp.read_text())
+                  v=[x['scores'][k] for k in dims]
+                  lines.append(f'  - [{x["name"]} ({pc})](../../../{pp}) — '+ ' / '.join(map(str,v))+f' ({sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100). {cmp}')
+              for k,v,why in zip(dims,r['v'],r['why']): lines.append(f'- {k.capitalize()} {v}: {why}')
+              lines.extend([f'- Categories: '+', '.join(f'{k}:{v}' for k,v in r['cats'].items())+'. '+r.get('catwhy','Culture reflects living ritual, history historical continuity, photography visual composition.'),f'- Computed overall: {r["total"]:.2f}/100.',f'- High-score challenge: {r["challenge"]}','- Remaining gaps: property-wide visitor experience remains an editorial judgement; exact festival routes not geocoded. No current access or safety deductions.','- Historical candidate: [discovery backlog](../../missing-sights-backlog.md).',''])
+              f.write_text((t.rstrip()+'\n'+'\n'.join(lines)).rstrip()+'\n')
+          
+          
+          
+          
+          groups=json.loads("{\"EG\":\"al-muizz-street abu-serga-church\",\"MA\":\"chefchaouen-blue-medina saadian-tombs koutoubia-mosque marrakech-museum-dar-menebhi\",\"RO\":\"pelisor-castle\",\"RU\":\"catherine-palace st-isaacs-cathedral\",\"FR\":\"carrieres-lumieres\",\"DE\":\"rakotzbrucke kromlau-rhododendron-landscape-park\",\"IT\":\"villa-jovis\",\"PT\":\"national-tile-museum\",\"PS\":\"nativity-pilgrimage-route\"}")
+          p=Path('methodology/missing-sights-backlog.md')
+          lines=p.read_text().splitlines()
+          hits=[i for i,line in enumerate(lines) if line.startswith('- [ ] EG: Al-Mu')]
+          assert len(hits)==1
+          lines[hits[0]]='- [ ] IL/PS: Western Wall and Jerusalem Old City registry convention unresolved. All other named heritage candidates in this group mapped or added in [pass 1137](reviews/worldwide-consolidation-pass-1137.md). Do not infer sovereignty from geographic coding.'
+          report=['# Worldwide consolidation pass 1137','','Twelve named attractions already rated. Two distinct heritage records added: Marrakech Museum (Dar Menebhi) and Kromlau landscape park. The existing bridge remains a narrower record. No existing ratings changed.','', 'Jerusalem Old City and Western Wall remain a genuine registry question: [UNESCO property 148](https://whc.unesco.org/en/list/148) separately lists the site proposed by Jordan, without determining sovereignty. Do not assign a country code without resolving the repository convention. National Tile Museum retained irrespective of temporary closure.','', '## Canonical mappings','']
+          for c,slugs in groups.items():
+              for slug in slugs.split():
+                  x=Path(f'countries/{c}/sights/{slug}.yaml')
+                  r=yaml.safe_load(x.read_text())
+                  v=[r['scores'][k] for k in dims]
+                  report.append(f"- [{r['name']}](../../{x}): {sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100")
+          p.write_text('\n'.join(lines)+'\n')
+          out=Path('methodology/reviews/worldwide-consolidation-pass-1137.md')
+          assert not out.exists()
+          out.write_text('\n'.join(report)+'\n')
+          
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md countries/MA countries/DE methodology
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Reconcile heritage backlog and add Marrakech Museum and Kromlau park'
+          git push origin HEAD:refs/heads/main
