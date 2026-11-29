@@ -1,0 +1,97 @@
+name: TopTravelList consolidation 1135
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1135.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconcile island backlog and integrate Stingray City Deep
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git merge --ff-only origin/main
+          test -f methodology/reviews/worldwide-consolidation-pass-1134.md
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, yaml
+          from pathlib import Path
+          rows=json.loads(r'''[{"c":"KY","slug":"stingray-city-deep-diving","name":"Stingray City Deep Southern Stingray Scuba Diving","lat":19.38444,"lon":-81.345525,"v":[9.1,9,8.5,9.2,8.3],"cats":{"wildlife":9.4,"adventure":9.3,"photography":9.2,"nature":9},"source":"https://www.visitcaymanislands.com/en-gb/things-to-do/stingray-city","source2":"https://doe.ky/marine/stingrays/","scope":"Distinct named shallow scuba dive site in North Sound, not the separately rated wading Sandbar. Representative average of four published wildlife interaction zone corners in Marine Conservation Regulations 2021 (https://legislation.gov.ky/cms/images/LEGISLATION/SUBORDINATE/2021/2021-0020/2021-0020_SL%2020%20of%202021.pdf), not navigation coordinates. Responsible observation only, no feeding or handling credit, no guaranteed sightings.","why":["Immersive underwater encounters with southern stingrays.","Distinctive shallow scuba encounter, though similar ray experiences exist.","Long-established regional marine wildlife experience.","Submerged observation in the reef-protected site provides a distinctive visitor experience.","Focused single dive site has less depth than extensive marine circuits."],"peers":["KY/stingray-sandbar","AG/stingray-city","KY/eden-rock-devils-grotto","KY/east-end-wall-diving"],"comparisons":["Nearby but independently designated wading site with broader visitor format.","Comparable southern stingray observation, distinct geography and submerged dive format.","Different reef and grotto dive experience with less wildlife encounter specialization.","Broader reef wall circuit with greater landscape variety."],"total":88.9,"catwhy":"Wildlife reflects southern stingrays; adventure and photography reflect submerged observation; nature reflects protected marine habitat.","challenge":"Below 90; no 9.5+ or 10. No automatic inheritance of Sandbar rating."}]''')
+          dims=['impact','uniqueness','significance','experience','depth']
+          for r in rows:
+              c,slug=r['c'],r['slug']
+              p=Path(f'countries/{c}/sights/{slug}.yaml')
+              assert not p.exists(), f'Already exists: {p}'
+              ident=f'sight-{c.lower()}-{slug}'
+              for f in p.parent.glob('*.yaml'):
+                  existing=yaml.safe_load(f.read_text())
+                  assert existing['id']!=ident
+                  assert existing['name'].casefold()!=r['name'].casefold()
+              rec={'id':ident,'name':r['name'],'location':{'country_code':c,'latitude':r['lat'],'longitude':r['lon']},'scores':dict(zip(dims,r['v'])) | {'categories':r['cats']}}
+              assert abs(sum(v*w for v,w in zip(r['v'],[3,2.5,2,1.5,1]))-r['total'])<1e-6
+              p.write_text(yaml.safe_dump(rec,sort_keys=False,allow_unicode=True))
+              d=Path(f'methodology/reviews/{c}')
+              f=d/'sights.md'
+              assert f.exists()
+              t=f.read_text()
+              assert ident not in t
+              lines=[f'\n## {ident} — {r["name"]} — 2026-11-29', '',f'- [YAML](../../../{p}) · Action: new · **source-linked-unverified** (source-linked identity and scope; representative coordinates rather than surveyed routes; scores editorial).',f'- Scope and location: {r["scope"]} {r["lat"]}, {r["lon"]}.',f'- Evidence: [primary source]({r["source"]}) and [additional source]({r["source2"]}), source links for named scope and representative location; Institutional, governmental and tourism sources linked; representative location points and limitations noted.', '- Worldwide peers (I/U/S/E/D):']
+              for peer,cmp in zip(r['peers'],r['comparisons']):
+                  pc,ps=peer.split('/')
+                  pp=Path(f'countries/{pc}/sights/{ps}.yaml')
+                  x=yaml.safe_load(pp.read_text())
+                  v=[x['scores'][k] for k in dims]
+                  lines.append(f'  - [{x["name"]} ({pc})](../../../{pp}) — '+ ' / '.join(map(str,v))+f' ({sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100). {cmp}')
+              for k,v,why in zip(dims,r['v'],r['why']): lines.append(f'- {k.capitalize()} {v}: {why}')
+              lines.extend([f'- Categories: '+', '.join(f'{k}:{v}' for k,v in r['cats'].items())+'. '+r.get('catwhy','Culture reflects living ritual, history historical continuity, photography visual composition.'),f'- Computed overall: {r["total"]:.2f}/100.',f'- High-score challenge: {r["challenge"]}','- Remaining gaps: property-wide visitor experience remains an editorial judgement; exact festival routes not geocoded. No current access or safety deductions.','- Historical candidate: [discovery backlog](../../missing-sights-backlog.md).',''])
+              f.write_text((t.rstrip()+'\n'+'\n'.join(lines)).rstrip()+'\n')
+          
+          
+          groups=json.loads("{\"MQ\":\"salines-beach\",\"KY\":\"stingray-sandbar stingray-city-deep-diving\",\"AG\":\"stingray-city\",\"FJ\":\"yasawa-manta sawa-i-lau-caves monuriki-island cloudbreak-surf-reef sabeto-mud-pools\",\"FO\":\"cape-enniberg hvannhagi slaettaratindur-summit hvithamar vatnsdalsvatn-vagar\",\"CK\":\"te-manga-summit\",\"BS\":\"andros-barrier-reef west-side-national-park blue-holes-national-park joulter-cays-national-park all-andros-crab-fest\",\"LR\":\"libassa-wildlife-sanctuary\",\"VG\":\"horseshoe-reef anegada-conch-mounds anegada-iguana-headstart anegada-lobster-festival anegada-kiteboarding flamingo-pond loblolly-bay\",\"TO\":\"haapai-whales vavau-marine-landscape\",\"NC\":\"oro-natural-pool upi-bay-pirogue pic-nga kuto-kanumera-beaches\",\"YT\":\"mayotte-lagoon passe-en-s southern-double-barrier mayotte-cetaceans\"}")
+          p=Path('methodology/missing-sights-backlog.md')
+          lines=p.read_text().splitlines()
+          hits=[i for i,line in enumerate(lines) if line.startswith('- [ ] MQ: Plage des Salines')]
+          assert len(hits)==1
+          i=hits[0]
+          lines[i]=lines[i].replace('- [ ]','- [x]',1)+' — Named candidates reconciled in [pass 1135](reviews/worldwide-consolidation-pass-1135.md), including a new separate Cayman dive site. Broad island categories are not exhaustive discovery claims.'
+          report=['# Worldwide consolidation pass 1135','','One independent named addition, Stingray City Deep (88.90/100). The tourism authority and Department of Environment distinguish the dive site from the Sandbar. No existing scores changed.','', 'Existing Vava’u marine review explicitly includes seasonal whale watching; no additional generic Tonga whale record. Fiji, Andros, Faroe and other broad island requests matched to representative named attractions, not exhaustive coverage. Andros guided bonefishing remains a possible separate specialist scope for later review, not automatically included in protected-area ratings.','', '## Canonical mappings','']
+          for c,slugs in groups.items():
+              report.append(f'### {c}')
+              for slug in slugs.split():
+                  x=Path(f'countries/{c}/sights/{slug}.yaml')
+                  r=yaml.safe_load(x.read_text())
+                  v=[r['scores'][k] for k in dims]
+                  report.append(f"- [{r['name']}](../../{x}): {sum(a*b for a,b in zip(v,[3,2.5,2,1.5,1])):.2f}/100")
+              report.append('')
+          p.write_text('\n'.join(lines)+'\n')
+          report.extend(['Representative coordinates, not surveyed navigation points. No accessibility or travel safety deductions.','',f"Unchecked grouped backlog entries: {sum(line.startswith('- [ ]') for line in lines)}."])
+          out=Path('methodology/reviews/worldwide-consolidation-pass-1135.md')
+          assert not out.exists()
+          out.write_text('\n'.join(report)+'\n')
+          
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md countries/KY methodology
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Reconcile island discovery backlog and add Stingray City Deep'
+          git push origin HEAD:refs/heads/main
