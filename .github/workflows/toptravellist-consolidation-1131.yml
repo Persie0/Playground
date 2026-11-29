@@ -1,0 +1,73 @@
+name: TopTravelList consolidation 1131
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/toptravellist-consolidation-1131.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconcile worldwide short-screen register
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 24); do
+            git fetch origin main
+            git merge --ff-only origin/main
+            if test -f methodology/reviews/worldwide-consolidation-pass-1130.md; then break; fi
+            sleep 10
+          done
+          test -f methodology/reviews/worldwide-consolidation-pass-1130.md
+          pip install -r requirements.txt
+          python - <<'PY'
+          import json, re, subprocess
+          from pathlib import Path
+          import yaml
+          base='6c12f01d467cc6e88d8106004e06f9a98f6709fd'
+          paths=subprocess.check_output(['git','diff','--name-only','--diff-filter=A',base,'HEAD'],text=True).splitlines()
+          paths=[p for p in paths if re.fullmatch(r'countries/[A-Z]{2}/sights/[^/]+\.yaml',p)]
+          assert len(paths)==59, f'Expected 59 priority additions; got {len(paths)}'
+          assert len(set(paths))==59
+          for p in paths:
+              record=yaml.safe_load(Path(p).read_text())
+              assert all(isinstance(record['scores'][k],(float,int)) for k in ['impact','uniqueness','significance','experience','depth']), p
+          groups=json.loads("{\"1099\":\"EC PE VE\",\"1100\":\"BO BR GY SR\",\"1101\":\"AR CL UY PY\",\"1102\":\"FK GS GF AW\",\"1103\":\"CW BQ SX MF\",\"1104\":\"AI BL AG KN\",\"1105\":\"MS GP DM MQ\",\"1106\":\"LC VC BB GD\",\"1107\":\"TT VG VI PR\",\"1108\":\"DO HT JM CU\",\"1109\":\"BS TC KY GL\",\"1110\":\"GB IE GG JE\",\"1111\":\"IM PM BV TK\",\"1112\":\"SA AE QA BH\",\"1113\":\"OM YE KW IQ\",\"1114\":\"JO IL PS LB SY\",\"1115\":\"IR AF PK IN\",\"1116\":\"BD BT LK MV NP\"}")
+          new=json.loads("[\"EC\",\"PE\",\"VE\",\"BO\",\"BR\",\"GY\",\"SR\",\"AR\",\"CL\",\"UY\",\"PY\",\"GF\",\"AW\",\"CW\",\"BQ\",\"SX\",\"MF\",\"AI\",\"BL\",\"AG\",\"KN\",\"MS\",\"GP\",\"DM\",\"MQ\",\"LC\",\"VC\",\"BB\",\"GD\",\"TT\",\"VG\",\"VI\",\"PR\",\"DO\",\"HT\",\"JM\",\"CU\",\"BS\",\"TC\",\"KY\",\"GB\",\"IE\",\"GG\",\"JE\",\"IM\",\"PM\",\"BV\",\"TK\",\"SA\",\"AE\",\"QA\",\"BH\",\"OM\",\"YE\",\"KW\",\"IQ\",\"JO\",\"IL\",\"PS\",\"LB\",\"SY\",\"IR\",\"AF\",\"PK\",\"IN\",\"BD\",\"BT\",\"LK\",\"MV\",\"NP\"]")
+          registry=Path('methodology/reviews/major-omission-screening.md')
+          old=registry.read_text()
+          assert '## Pass 1131 —' not in old
+          assert 'Fresh screened count 180/250' in old
+          all_codes={p.name for p in Path('countries').iterdir() if p.is_dir() and re.fullmatch('[A-Z]{2}',p.name)}
+          assert len(all_codes)==250 and len(set(new))==70 and set(new)<=all_codes
+          for n,codes in groups.items():
+              assert Path(f'methodology/reviews/worldwide-major-omission-pass-{n}.md').is_file()
+          for code in new:
+              assert not re.search(r'(?<![A-Z])'+code+r'(?![A-Z])', '\n'.join(line.split(':',1)[0] for line in old.splitlines() if line.startswith('- ') or line.startswith('| '))), f'Previously registered or ambiguous prefix: {code}'
+          registry.write_text(old.rstrip()+'\n'+"\n\n## Pass 1131 — Worldwide short-screen register reconciliation\n\nAll 250 registered geographies now have a canonical short-screen reference: 180 previously recorded, plus 70 distinct additional geographies from the 18 reports below. The three repeat reviews (FK, GS, GL) are explicitly not counted again. The 59 tracked major-omission candidates have published YAML records, checked against the integration commits; this is not an assertion that all heritage components or attractions are represented. Historical scores remain unchanged in this documentation pass.\n\n| Newly registered codes | Previously registered follow-up | Screening report | Outcome and remaining scope |\n| --- | --- | --- | --- |\n| EC, PE, VE | — | [1099](worldwide-major-omission-pass-1099.md) | Three priorities integrated in 1126; Los Roques specialist scope remains optional. |\n| BO, BR, GY, SR | — | [1100](worldwide-major-omission-pass-1100.md) | Two Brazilian trails integrated in 1126; tentative and serial boundaries not exhaustive. |\n| AR, CL, UY, PY | — | [1101](worldwide-major-omission-pass-1101.md) | Two priorities integrated in 1129; Cerro Otto remains optional. |\n| GF, AW | FK, GS | [1102](worldwide-major-omission-pass-1102.md) | Three priorities integrated across 1124 and 1129; FK and GS already counted in 1065. |\n| CW, BQ, SX, MF | — | [1103](worldwide-major-omission-pass-1103.md) | Two priorities integrated across 1124 and 1129; optional aquarium discovery remains. |\n| AI, BL, AG, KN | — | [1104](worldwide-major-omission-pass-1104.md) | No mandatory new candidate; optional Wingfield rainforest route. |\n| MS, GP, DM, MQ | — | [1105](worldwide-major-omission-pass-1105.md) | No mandatory addition; optional named canyoning routes remain. |\n| LC, VC, BB, GD | — | [1106](worldwide-major-omission-pass-1106.md) | Two Saint Lucia priorities integrated in 1130; Barbados industrial heritage component scope remains open. |\n| TT, VG, VI, PR | — | [1107](worldwide-major-omission-pass-1107.md) | No mandatory addition; two Puerto Rico optional discoveries. |\n| DO, HT, JM, CU | — | [1108](worldwide-major-omission-pass-1108.md) | No mandatory addition; optional Cuban, Dominican and Jamaican discoveries and Saut-d'Eau overlap check remain. |\n| BS, TC, KY | GL | [1109](worldwide-major-omission-pass-1109.md) | Four Greenland additions integrated in 1122; GL already counted in 1065; optional Bahamas and Turks and Caicos discoveries. |\n| GB, IE, GG, JE | — | [1110](worldwide-major-omission-pass-1110.md) | Five priorities integrated in 1124 and 1128; optional London Eye and Jersey tidal walk. |\n| IM, PM, BV, TK | — | [1111](worldwide-major-omission-pass-1111.md) | Two priorities integrated in 1128; optional Manx cultural discovery. |\n| SA, AE, QA, BH | — | [1112](worldwide-major-omission-pass-1112.md) | Four priorities integrated in 1123, 1127 and 1128. |\n| OM, YE, KW, IQ | — | [1113](worldwide-major-omission-pass-1113.md) | Six priorities integrated in 1121, 1122, 1127 and 1130; additional Yemen tentative scopes remain unresolved. |\n| JO, IL, PS, LB, SY | — | [1114](worldwide-major-omission-pass-1114.md) | Five priorities integrated in 1123 and 1127; Jerusalem registry and tentative components remain open. |\n| IR, AF, PK, IN | — | [1115](worldwide-major-omission-pass-1115.md) | Eight scored and five Indian heritage priorities integrated in 1117, 1121, 1122, 1125 and 1130; additional Indian/Iranian heritage scope checks remain. |\n| BD, BT, LK, MV, NP | — | [1116](worldwide-major-omission-pass-1116.md) | Six priorities integrated in 1117 and 1125; exact tentative and serial component reconciliation remains open. |\n\nThe separate [historical reconciliation](worldwide-draft-reconciliation-1046.md) recorded 63 resolved historic path differences and 1,499 structured deferred rows (1,498 rated, one canonicalized, zero missing at that snapshot). This prior audit is not a new scan of every historical ref. The [missing-sights discovery backlog](../missing-sights-backlog.md) contains grouped unchecked entries, not a count of missing records. Continue individual scope checks and recover any genuinely absent candidates, along with explicit historic accessibility/safety rating penalties. No additional closure or safety penalties are appropriate.\n")
+          report=Path('methodology/reviews/worldwide-consolidation-pass-1131.md')
+          assert not report.exists()
+          report.write_text('# Consolidation pass 1131\n\n59 newly added sight YAML paths since pass 1116 checked for existence, unique paths and numeric core ratings. 70 additional distinct geography codes indexed in canonical register, with 3 repeated geographies excluded. All 250 short-screen references accounted for; exact heritage boundaries, optional discovery candidates, historical score neutrality and refreshed draft inventory remain outstanding. No rating changes.\n\n## Published priority paths\n\n'+'\n'.join('- [`'+p+'`](../../'+p+')' for p in sorted(paths))+'\n')
+          
+          PY
+          python scripts/validate.py
+          python scripts/check_city_benchmarks.py
+          python scripts/check_sight_benchmarks.py
+          python scripts/generate_rankings.py --check
+          git config user.name toptravellist-editorial-bot
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add methodology/reviews/major-omission-screening.md methodology/reviews/worldwide-consolidation-pass-1131.md
+          git diff --cached --check
+          git diff --exit-code
+          git commit -m 'Reconcile all 250 short-screen register references and 59 priority paths'
+          git push origin HEAD:refs/heads/main
