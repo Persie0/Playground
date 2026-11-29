@@ -23,6 +23,14 @@ jobs:
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           path: app
           persist-credentials: false
+      - name: Authenticate public Swift dependency fetches
+        env:
+          PUBLIC_TOKEN: ${{ github.token }}
+        run: |
+          set +x
+          auth=$(printf 'x-access-token:%s' "$PUBLIC_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
       - name: Xcode version
         run: xcodebuild -version
       - name: Audit translations
@@ -34,7 +42,7 @@ jobs:
           RUN_COREML_SMOKE: '1'
         run: >-
           xcodebuild -project VideoUpscaler.xcodeproj
-          -scheme VideoUpscaler -destination 'platform=macOS'
+          -scheme VideoUpscaler -scmProvider system -destination 'platform=macOS'
           -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO
           SWIFT_STRICT_CONCURRENCY=complete test
       - name: Swift package tests
@@ -52,6 +60,9 @@ jobs:
             exit 1
           fi
           grep -E 'testRealESRGANCoreMLProcessesRealNV12Frame.*passed' /tmp/native-sr-coreml-smoke.log
+      - name: Remove dependency authentication
+        if: always()
+        run: git config --global --unset-all http.https://github.com/.extraheader || true
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@v4
