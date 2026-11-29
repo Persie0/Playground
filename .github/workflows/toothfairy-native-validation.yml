@@ -1,4 +1,4 @@
-name: Toothfairy native compile validation
+name: Toothfairy native model export and iOS tests
 on:
   push:
     branches: [ci/toothfairy-native-validation-16]
@@ -6,40 +6,105 @@ on:
 permissions:
   contents: read
 jobs:
-  ios:
-    runs-on: macos-26
-    timeout-minutes: 30
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/Toothfairy
-          ref: ffeea96a930f4bf03ae6d86fbd6870167af126da
+          ref: 95d0c7abdac67aac0cf88bbe373da630c5317d76
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: private-source
-      - name: Toolchain
-        run: |
-          xcodebuild -version
-          command -v xcodegen >/dev/null || brew install xcodegen
-      - name: Generate project and compile iOS
-        working-directory: private-source/swift
-        shell: bash
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned Blender
+        run: python -m pip install --quiet bpy==4.5.17
+      - name: Export and verify
+        working-directory: private-source
         run: |
           set +e
-          (xcodegen generate && xcodebuild -project ToothfairyNative.xcodeproj -scheme ToothfairyNative -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing) > "$RUNNER_TEMP/native-ios.log" 2>&1
+          python kotlin/tools/export_fairy.py > "$RUNNER_TEMP/export.log" 2>&1
           status=$?
           set -e
-          python3 - "$RUNNER_TEMP/native-ios.log" <<'PY'
+          python - "$RUNNER_TEMP/export.log" <<'PY'
+          import sys, re
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text(errors="replace")
+          for line in s.splitlines():
+              if re.match(r'\s*(AssertionError|TypeError|RuntimeError|ModuleNotFoundError|AttributeError|ValueError):',line):
+                  # Emit only known diagnostic categories, not private paths or asset contents.
+                  for term in ["Missing rig nodes","Missing skin","Missing facial morphs","Missing textures","USDZ missing bones","USDZ skeleton roundtrip failed","USDZ facial morph roundtrip failed","USD import lacks shape-key support","FBX import failed","USDZ export failed","keyword","No module named","Mesh budget exceeded"]:
+                      if term in line: print(term); break
+                  else: print(line.strip().split(":")[0])
+          PY
+          rm -f "$RUNNER_TEMP/export.log"
+          test "$status" -eq 0
+          test -s kotlin/app/src/main/assets/Fairy.glb
+          test -s swift/Resources/Fairy.usdz
+          echo "Both asset exports and validation succeeded."
+      - name: Commit validated assets only to private native branch
+        working-directory: private-source
+        env:
+          PRIVATE_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+        run: |
+          set -eu
+          test -n "$PRIVATE_TOKEN"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f kotlin/app/src/main/assets/Fairy.glb swift/Resources/Fairy.usdz
+          git diff --cached --quiet && exit 0
+          git commit -qm "Bundle validated original fairy GLB and USDZ"
+          cat > "$RUNNER_TEMP/private-askpass" <<'SH'
+          #!/bin/sh
+          case "$1" in *Username*) printf '%s\n' x-access-token;; *) printf '%s\n' "$PRIVATE_TOKEN";; esac
+          SH
+          chmod 700 "$RUNNER_TEMP/private-askpass"
+          if GIT_ASKPASS="$RUNNER_TEMP/private-askpass" GIT_TERMINAL_PROMPT=0 git -c credential.helper= push origin HEAD:refs/heads/native/kotlin-swift > "$RUNNER_TEMP/push.log" 2>&1; then
+            echo "Private asset commit pushed."
+          else
+            echo "Private push failed (permissions or branch advanced)."
+            rm -f "$RUNNER_TEMP/push.log" "$RUNNER_TEMP/private-askpass"
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/push.log" "$RUNNER_TEMP/private-askpass"
+  ios:
+    needs: export
+    if: always()
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/Toothfairy
+          ref: 95d0c7abdac67aac0cf88bbe373da630c5317d76
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-source
+      - name: Generate project
+        working-directory: private-source/swift
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate >/dev/null 2>&1
+      - name: Execute iOS unit tests
+        working-directory: private-source/swift
+        run: |
+          DEVICE="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(v["udid"] for k,vs in d.items() if ".iOS-" in k for v in vs if v["name"].startswith("iPhone")))')"
+          set +e
+          xcodebuild -project ToothfairyNative.xcodeproj -scheme ToothfairyNative -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO test > "$RUNNER_TEMP/test.log" 2>&1
+          status=$?
+          set -e
+          python3 - "$RUNNER_TEMP/test.log" <<'PY'
           import re,sys
           from pathlib import Path
           s=Path(sys.argv[1]).read_text(errors="replace")
           for line in s.splitlines():
-              m=re.search(r"([A-Za-z0-9_]+\.swift):(\d+):\d+: error:",line)
-              if m:
-                  category=next((x for x in ["has no member","cannot find","cannot convert","missing argument","extra argument","ambiguous","unavailable","does not conform","actor-isolated","cannot infer","incorrect argument label"] if x.lower() in line.lower()),"compiler diagnostic")
-                  print(f"{m.group(1)}:{m.group(2)}: {category}")
-          for term in ["BUILD SUCCEEDED","BUILD FAILED","TEST BUILD SUCCEEDED","TEST BUILD FAILED","Could not resolve package dependencies","No such module","The following build commands failed"]:
-              if term.lower() in s.lower(): print(term)
+              if re.search(r'Executed \d+ tests?, with \d+ failures?',line):
+                  print(re.search(r'Executed \d+ tests?, with \d+ failures?(?: \(\d+ unexpected\))?',line).group())
+          for term in ["TEST SUCCEEDED","TEST FAILED","BUILD FAILED","Unable to find a device","Could not resolve package dependencies"]:
+              if term in s: print(term)
           PY
-          rm -f "$RUNNER_TEMP/native-ios.log"
+          rm -f "$RUNNER_TEMP/test.log"
           exit "$status"
