@@ -6,53 +6,40 @@ on:
 permissions:
   contents: read
 jobs:
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/Toothfairy
-          ref: 8bbb17b54fe325d9e652f9306f4877ccc0f10e5e
+          ref: ffeea96a930f4bf03ae6d86fbd6870167af126da
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: private-source
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-          cache-disabled: true
-      - name: Install SDK
+      - name: Toolchain
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -1)"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0' >/dev/null
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-      - name: Compile and test Android
-        working-directory: private-source/kotlin
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Generate project and compile iOS
+        working-directory: private-source/swift
         shell: bash
         run: |
           set +e
-          gradle --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest > "$RUNNER_TEMP/native-android.log" 2>&1
+          (xcodegen generate && xcodebuild -project ToothfairyNative.xcodeproj -scheme ToothfairyNative -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing) > "$RUNNER_TEMP/native-ios.log" 2>&1
           status=$?
           set -e
-          python3 - "$RUNNER_TEMP/native-android.log" <<'PY'
-          import re, sys
+          python3 - "$RUNNER_TEMP/native-ios.log" <<'PY'
+          import re,sys
           from pathlib import Path
           s=Path(sys.argv[1]).read_text(errors="replace")
-          # Do not publish private source, credentials, dependency URLs or raw diagnostics.
           for line in s.splitlines():
-              m=re.search(r"([A-Za-z0-9_]+\.kt):(\d+)(?::(\d+))?",line)
-              if m and ("e: " in line or "error:" in line):
-                  category=next((x for x in ["Unresolved reference","Type mismatch","Cannot infer","Overload resolution","Too many arguments","No value passed","Overrides nothing","Conflicting overloads","Cannot access","Argument type mismatch"] if x.lower() in line.lower()),"compiler diagnostic")
+              m=re.search(r"([A-Za-z0-9_]+\.swift):(\d+):\d+: error:",line)
+              if m:
+                  category=next((x for x in ["has no member","cannot find","cannot convert","missing argument","extra argument","ambiguous","unavailable","does not conform","actor-isolated","cannot infer","incorrect argument label"] if x.lower() in line.lower()),"compiler diagnostic")
                   print(f"{m.group(1)}:{m.group(2)}: {category}")
-          for term in ["BUILD SUCCESSFUL","BUILD FAILED","Could not resolve","Could not find","Minimum supported Gradle version","metadata version","SDK location not found"]:
+          for term in ["BUILD SUCCEEDED","BUILD FAILED","TEST BUILD SUCCEEDED","TEST BUILD FAILED","Could not resolve package dependencies","No such module","The following build commands failed"]:
               if term.lower() in s.lower(): print(term)
           PY
-          rm -f "$RUNNER_TEMP/native-android.log"
+          rm -f "$RUNNER_TEMP/native-ios.log"
           exit "$status"
