@@ -1,8 +1,5 @@
 name: Toothfairy lightweight development APK
 on:
-  push:
-    branches: [ci/toothfairy-apk-20261126]
-    paths: [.github/workflows/toothfairy-development-apk.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +11,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      SOURCE_SHA: fb6eadba937a179d5ea2ab362a7d3bc869fb5e63
       IMAGE: unityci/editor:ubuntu-6000.3.29f1-android-4.0.0
     steps:
       - name: Check Unity license and repository access
@@ -39,7 +35,7 @@ jobs:
             echo "::error::Unity activation missing. Configure UNITY_LICENSE (or UNITY_SERIAL), UNITY_EMAIL and UNITY_PASSWORD on Playground. No APK produced."
             exit 1
           fi
-      - name: Fetch exact private source
+      - name: Fetch latest private source from main
         env:
           PRIVATE_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
         shell: bash
@@ -51,10 +47,12 @@ jobs:
           git -C "$RUNNER_TEMP/toothfairy-src" remote add origin https://github.com/Persie0/Toothfairy.git
           auth="$(printf 'x-access-token:%s' "$PRIVATE_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
-          git -C "$RUNNER_TEMP/toothfairy-src" -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --depth=1 origin "$SOURCE_SHA" >"$RUNNER_TEMP/toothfairy-private/fetch.log" 2>&1
+          git -C "$RUNNER_TEMP/toothfairy-src" -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --depth=1 origin refs/heads/main >"$RUNNER_TEMP/toothfairy-private/fetch.log" 2>&1
           git -C "$RUNNER_TEMP/toothfairy-src" checkout -q --detach FETCH_HEAD
+          SOURCE_SHA="$(git -C "$RUNNER_TEMP/toothfairy-src" rev-parse HEAD)"
+          echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
           test "$(git -C "$RUNNER_TEMP/toothfairy-src" rev-parse HEAD)" = "$SOURCE_SHA"
-          echo "Pinned source fetched."
+          echo "Fetched latest Toothfairy main at ${SOURCE_SHA:0:12}."
       - name: Validate updated fairy asset with pinned Blender
         shell: bash
         run: |
