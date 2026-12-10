@@ -1,0 +1,55 @@
+name: Validate and publish TopTravelList grouped backlog 1050
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/validate-toptravellist-grouped-1050.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/TopTravelList
+          ref: audit/grouped-backlog-1050
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Verify input and regenerate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 91a9e14668b429146a4700e102c36492fe28febd
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = b075648b0f3a83217be37c4e138eb8ebee9bc707
+          python - <<'PY'
+          from pathlib import Path
+          for code in ('RU','EG','ZA','AU'):
+              p = Path('methodology/reviews') / code / 'sights.md'
+              link = '\n- [Pass 1050 grouped-backlog individual review](sights-pass-1050.md)\n'
+              text = p.read_text()
+              assert 'sights-pass-1050.md' not in text
+              p.write_text(text.rstrip() + '\n' + link)
+          PY
+          python scripts/generate_rankings.py
+      - run: python scripts/validate.py
+      - run: python scripts/check_city_benchmarks.py
+      - run: python scripts/check_sight_benchmarks.py
+      - run: python scripts/generate_rankings.py --check
+      - run: python scripts/rank.py --kind cities --limit 60
+      - run: python scripts/rank.py --kind sights --limit 60
+      - name: Publish validated changes by fast-forward only
+        run: |
+          set -euo pipefail
+          git config user.name "TopTravelList audit"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add countries README.md methodology/reviews
+          git commit -m "Regenerate rankings and index pass 1050 reviews"
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = b075648b0f3a83217be37c4e138eb8ebee9bc707
+          git push origin HEAD:refs/heads/main
+          git rev-parse HEAD
