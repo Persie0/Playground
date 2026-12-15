@@ -2,7 +2,7 @@
 
 **Effective date: October 21, 2026**
 
-Desktop Worlds is a locally running macOS decoration app. It does **not** collect, track, sell, or transmit personal data. It does not include advertising, analytics, accounts, a remote backend, or network requests.
+Desktop Worlds is a locally running macOS decoration app. It does not include advertising or app accounts. To offer and restore Pro purchases, the app connects to RevenueCat and the App Store. RevenueCat processes purchase and subscription information, an anonymous app user identifier, and related device and transaction data to provide purchase services. See [RevenueCat’s privacy policy](https://www.revenuecat.com/privacy/).
 
 ### Information used on your device
 
@@ -18,7 +18,7 @@ Window geometry and sound levels exist only in memory while the feature is activ
 
 ### Children, third parties, and data sharing
 
-The app does not transmit any information to third parties, provide advertising identifiers, or perform cross-app tracking.
+RevenueCat and Apple process purchase-related information when you use purchase features. The app does not include advertising or perform cross-app tracking.
 
 ### Updates
 
