@@ -1,11 +1,11 @@
-# Living Desktop — Support
+# Desktop Worlds — Support
 
-Living Desktop is a menu-bar macOS app that decorates the edges of visible windows and the desktop with small animated scenes.
+Desktop Worlds is a menu-bar macOS app that decorates the edges of visible windows and the desktop with small animated scenes.
 
 ## Getting started
 
-1. Launch the app and look for the **Living Desktop sparkle icon** in the macOS menu bar.
-2. Open **Scenes** to select one of 15 effects. The preview is intentionally static so it does not use unnecessary battery.
+1. Launch the app and look for the **Desktop Worlds sparkle icon** in the macOS menu bar.
+2. Open **Scenes** to select one of 42 effects. The preview is intentionally static so it does not use unnecessary battery.
 3. Use the main switch to pause or resume effects. Open **Settings** to change effect density, placement or energy profile.
 4. If you want automatic launch, explicitly enable **Open automatically at login** in Settings.
 
@@ -13,9 +13,9 @@ Living Desktop is a menu-bar macOS app that decorates the edges of visible windo
 
 **I can't see the effects.** Confirm the menu-bar switch is on and at least one of the Desktop or Window placements is enabled. Scenes may be hidden under full-screen apps or when no suitable window edges are visible.
 
-**My Mac is on battery.** Select **Battery saver** in Settings, or turn off effects temporarily. The app follows Reduce Motion and sleep settings.
+**My Mac is on battery.** Select **Energy saving** in Settings, or turn off effects temporarily. The app follows Reduce Motion and sleep settings.
 
-**I can't find the app in the Dock.** This is expected: Living Desktop runs from the menu bar.
+**I can't find the app in the Dock.** This is expected: Desktop Worlds runs from the menu bar.
 
 **The music scene doesn't react.** Microphone input is opt-in and may require permission in System Settings → Privacy & Security → Microphone. The visualizer does not read other apps' internal audio.
 
@@ -25,8 +25,8 @@ Living Desktop is a menu-bar macOS app that decorates the edges of visible windo
 
 ## Report a problem
 
-[Create a public support issue](https://github.com/Persie0/Playground/issues/new?title=%5BLiving%20Desktop%5D%20Support) and include your macOS version, Mac type, the selected effect, and steps to reproduce. Never post passwords, private screenshots, audio recordings, or other sensitive personal information in a public issue. If you don't use GitHub, you can access basic help in the app's About tab.
+[Create a public support issue](https://github.com/Persie0/Playground/issues/new?title=%5BDesktop%20Worlds%5D%20Support) and include your macOS version, Mac type, the selected effect, and steps to reproduce. Never post passwords, private screenshots, audio recordings, or other sensitive personal information in a public issue. If you don't use GitHub, you can access basic help in the app's About tab.
 
 ## Privacy
 
-[Read the Living Desktop Privacy Policy](PRIVACY.md).
+[Read the Desktop Worlds Privacy Policy](PRIVACY.md).

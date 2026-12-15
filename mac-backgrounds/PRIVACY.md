@@ -1,8 +1,8 @@
-# Living Desktop — Privacy Policy
+# Desktop Worlds — Privacy Policy
 
 **Effective date: October 21, 2026**
 
-Living Desktop is a locally running macOS decoration app. It does **not** collect, track, sell, or transmit personal data. It does not include advertising, analytics, accounts, a remote backend, or network requests.
+Desktop Worlds is a locally running macOS decoration app. It does **not** collect, track, sell, or transmit personal data. It does not include advertising, analytics, accounts, a remote backend, or network requests.
 
 ### Information used on your device
 
@@ -26,4 +26,4 @@ This policy may be updated to accurately reflect future versions. A change intro
 
 ### Contact
 
-See [Living Desktop Support](SUPPORT.md) for help and for reporting privacy concerns.
+See [Desktop Worlds Support](SUPPORT.md) for help and for reporting privacy concerns.
