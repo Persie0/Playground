@@ -14,12 +14,18 @@ on:
         default: main
         type: string
       full_build:
-        description: Build and publish every country/continent database
+        description: Build all country and continent databases (false runs the small pilot)
         required: true
         default: true
         type: boolean
+      publish:
+        description: Publish the verified full build (leave off for a dry run)
+        required: true
+        default: false
+        type: boolean
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -32,9 +38,14 @@ env:
   PUBLIC_RELEASE_REPOSITORY: Persie0/toilets
 
 jobs:
-  build:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 60
+    outputs:
+      app_sha: ${{ steps.app.outputs.sha }}
+      batches: ${{ steps.plan.outputs.batches }}
+      full: ${{ steps.mode.outputs.full }}
+      publish: ${{ steps.mode.outputs.publish }}
     steps:
       - name: Validate cross-repository token
         env:
@@ -50,6 +61,32 @@ jobs:
           persist-credentials: false
           path: app
 
+      - name: Pin checked-out app revision
+        id: app
+        working-directory: app
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Determine build mode
+        id: mode
+        env:
+          FULL_BUILD: ${{ inputs.full_build }}
+          PUBLISH_BUILD: ${{ inputs.publish }}
+        run: |
+          full=false
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            full=true
+            publish=true
+          elif [[ "$FULL_BUILD" == "true" ]]; then
+            full=true
+            publish="$PUBLISH_BUILD"
+          elif [[ "$PUBLISH_BUILD" == "true" ]]; then
+            echo "::error::Publish requires a full build"
+            exit 1
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
       - name: Install Python authenticated encryption dependency
         run: python3 -m pip install cryptography==46.0.4
 
@@ -57,7 +94,8 @@ jobs:
         working-directory: app
         run: python3 -m unittest discover -s database/tests -v
 
-      - name: Verify complete live country source coverage
+      - name: Verify complete live country source coverage for the pilot
+        if: steps.mode.outputs.full == 'false'
         working-directory: app
         run: |
           python3 database/monthly_country_pipeline.py discover | tee /tmp/toilet-sources.json
@@ -89,6 +127,7 @@ jobs:
         run: flutter test
 
       - name: Install database build dependency
+        if: steps.mode.outputs.full == 'false'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends osmium-tool sqlite3
@@ -120,34 +159,126 @@ jobs:
           python3 database/encrypted_assets.py encrypt --output /tmp/toiletcompass-db-pilot
           python3 database/encrypted_assets.py verify --output /tmp/toiletcompass-db-pilot
 
-      - name: Decide full build
-        id: full
-        shell: bash
-        run: |
-          FULL=false
-          if [[ "${{ github.event_name }}" == "schedule" ]]; then
-            FULL=true
-          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.full_build }}" == "true" ]]; then
-            FULL=true
-          fi
-          echo "enabled=$FULL" >> "$GITHUB_OUTPUT"
-
-      - name: Verify required encryption key
-        if: steps.full.outputs.enabled == 'true'
+      - name: Resolve all 249 sources and plan bounded batches
+        id: plan
+        if: steps.mode.outputs.full == 'true'
         working-directory: app
         env:
+          APP_SHA: ${{ steps.app.outputs.sha }}
           TOILET_DB_KEY_B64: ${{ secrets.TOILET_DB_KEY_B64 }}
         run: |
           python3 -c "import sys; sys.path.insert(0, 'database'); from encrypted_assets import load_key; load_key()"
+          batches="$(python3 database/monthly_shards.py plan \
+            --app-revision "$APP_SHA" --run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/toilet-plan.json")"
+          echo "batches=$batches" >> "$GITHUB_OUTPUT"
+
+      - name: Upload pinned build plan
+        if: steps.mode.outputs.full == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tc-source-plan
+          path: ${{ runner.temp }}/toilet-plan.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  countries:
+    name: Countries (${{ matrix.batch }})
+    needs: prepare
+    if: needs.prepare.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        batch: ${{ fromJSON(needs.prepare.outputs.batches) }}
+    steps:
+      - name: Checkout pinned app
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.APP_REPOSITORY }}
+          ref: ${{ needs.prepare.outputs.app_sha }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: app
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tc-source-plan
+          path: ${{ runner.temp }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+
+      - name: Install build dependencies
+        run: |
+          python3 -m pip install cryptography==46.0.4
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends osmium-tool
+
+      - name: Build and encrypt isolated country databases
+        working-directory: app
+        env:
+          BATCH: ${{ matrix.batch }}
+          TOILET_DB_KEY_B64: ${{ secrets.TOILET_DB_KEY_B64 }}
+        run: |
+          python3 database/monthly_shards.py build --plan "$RUNNER_TEMP/toilet-plan.json" \
+            --batch "$BATCH" --output "$RUNNER_TEMP/tc-batch-$BATCH"
+
+      - name: Upload encrypted batch for assembly
+        uses: actions/upload-artifact@v4
+        with:
+          name: tc-batch-${{ matrix.batch }}
+          path: ${{ runner.temp }}/tc-batch-${{ matrix.batch }}/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
+
+  assemble:
+    needs: [prepare, countries]
+    if: needs.prepare.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout pinned app
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.APP_REPOSITORY }}
+          ref: ${{ needs.prepare.outputs.app_sha }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: app
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tc-source-plan
+          path: ${{ runner.temp }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tc-batch-*
+          path: ${{ runner.temp }}/toilet-batches
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+
+      - name: Install Python authenticated encryption dependency
+        run: python3 -m pip install cryptography==46.0.4
+
+      - name: Choose non-publishing validation version
+        if: needs.prepare.outputs.publish != 'true'
+        run: echo "DB_RELEASE_VERSION=validation-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
 
       - name: Verify release token permissions
-        if: steps.full.outputs.enabled == 'true'
+        if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
         run: test "$(gh api repos/Persie0/toilets --jq '.permissions.push')" = "true"
 
       - name: Choose collision-safe release version
-        if: steps.full.outputs.enabled == 'true'
+        if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
         shell: bash
@@ -165,17 +296,14 @@ jobs:
           echo "DB_RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "Database release: $VERSION"
 
-      - name: Build all country and continent databases sequentially
-        if: steps.full.outputs.enabled == 'true'
+      - name: Assemble and verify complete encrypted release
         working-directory: app
         env:
           TOILET_DB_KEY_B64: ${{ secrets.TOILET_DB_KEY_B64 }}
         run: |
-          rm -rf release
-          python3 database/monthly_country_pipeline.py build-all \
-            --output release \
-            --version "$DB_RELEASE_VERSION"
-          python3 database/monthly_country_pipeline.py validate-all --output release
+          python3 database/monthly_shards.py assemble \
+            --plan "$RUNNER_TEMP/toilet-plan.json" --artifacts "$RUNNER_TEMP/toilet-batches" \
+            --output release --version "$DB_RELEASE_VERSION"
           test ! -e release/.scratch
           python3 - <<'PY'
           import json
@@ -187,7 +315,6 @@ jobs:
               assert isinstance(country.get('continents'), list), (iso, country)
           assert manifest['countries']['AT']['continents'] == ['europe']
           PY
-          python3 database/encrypted_assets.py encrypt --output release
           python3 database/encrypted_assets.py verify --output release
           test -z "$(find release -type f -name '*.db' -print -quit)"
           python3 - <<'PY'
@@ -203,7 +330,7 @@ jobs:
           PY
 
       - name: Upload encrypted database release as a draft
-        if: steps.full.outputs.enabled == 'true'
+        if: needs.prepare.outputs.publish == 'true'
         working-directory: app
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
@@ -220,7 +347,7 @@ jobs:
             --notes "Public monthly ToiletCompass OpenStreetMap database release."
 
       - name: Verify uploaded draft before publishing
-        if: steps.full.outputs.enabled == 'true'
+        if: needs.prepare.outputs.publish == 'true'
         working-directory: app
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
@@ -252,7 +379,7 @@ jobs:
           PY
 
       - name: Publish verified encrypted release
-        if: steps.full.outputs.enabled == 'true'
+        if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
         shell: bash
