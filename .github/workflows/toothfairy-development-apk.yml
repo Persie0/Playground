@@ -37,7 +37,10 @@ jobs:
           fi
       - name: Fetch latest private source from main
         env:
-          PRIVATE_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          PRIVATE_REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
         shell: bash
         run: |
           set -euo pipefail
@@ -45,9 +48,34 @@ jobs:
           mkdir -p "$RUNNER_TEMP/toothfairy-src" "$RUNNER_TEMP/toothfairy-private"
           git -C "$RUNNER_TEMP/toothfairy-src" init -q
           git -C "$RUNNER_TEMP/toothfairy-src" remote add origin https://github.com/Persie0/Toothfairy.git
-          auth="$(printf 'x-access-token:%s' "$PRIVATE_TOKEN" | base64 -w0)"
-          echo "::add-mask::$auth"
-          git -C "$RUNNER_TEMP/toothfairy-src" -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --depth=1 origin refs/heads/main >"$RUNNER_TEMP/toothfairy-private/fetch.log" 2>&1
+          log="$RUNNER_TEMP/toothfairy-private/fetch.log"
+          fetched=false
+          for token in "$PRIVATE_REPO_TOKEN" "$GH_TOKEN" "$GH_RELEASE_TOKEN"; do
+            token="${token//[[:space:]]/}"
+            [[ -n "$token" ]] || continue
+            auth="$(printf 'x-access-token:%s' "$token" | base64 -w0)"
+            echo "::add-mask::$auth"
+            for attempt in 1 2 3; do
+              if git -C "$RUNNER_TEMP/toothfairy-src" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --depth=1 origin refs/heads/main >"$log" 2>&1; then
+                fetched=true
+                break 2
+              fi
+              if grep -qiE 'authentication failed|could not read Username|terminal prompts disabled|invalid username|access denied|403|401|repository not found' "$log"; then
+                break
+              elif grep -qi 'couldn.t find remote ref' "$log"; then
+                echo "::error::Private source main branch was not found."
+                exit 1
+              elif [[ "$attempt" == 3 ]]; then
+                echo "::error::Private source fetch failed after three attempts. Check runner connectivity and Git service status."
+                exit 1
+              fi
+              sleep "$((attempt * 3))"
+            done
+          done
+          if [[ "$fetched" != true ]]; then
+            echo "::error::No configured token could read Toothfairy. Renew PRIVATE_REPO_TOKEN with Contents read access to Persie0/Toothfairy."
+            exit 1
+          fi
           git -C "$RUNNER_TEMP/toothfairy-src" checkout -q --detach FETCH_HEAD
           SOURCE_SHA="$(git -C "$RUNNER_TEMP/toothfairy-src" rev-parse HEAD)"
           echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
