@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: stem-private-validation-${{ inputs.ref || 'pinned' }}
+  cancel-in-progress: true
+
 # Never enable pull_request or pull_request_target in this public repository.
 # Manual runs are for trusted STEM commits only. No private APK or logs are published.
 env:
@@ -68,7 +72,138 @@ jobs:
           }
           apk=build/app/outputs/flutter-apk/app-debug.apk
           unzip -Z1 "$apk" >"$RUNNER_TEMP/private-apk-files.txt"
-          ! grep -Eq '^assets/data[1-4]\.bin$' "$RUNNER_TEMP/private-apk-files.txt"
+          if grep -Eq '^assets/data[1-4]\.bin
+          unzip -p "$apk" assets/5stems.tflite >"$RUNNER_TEMP/verified-model.tflite"
+          echo "f76a7013f8071ce26fd664039659101b58b7b776f0cbf99896c5675d93ea0827  $RUNNER_TEMP/verified-model.tflite" | sha256sum -c -
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+    env:
+      STEM_BAZEL_ARCHS: ${{ matrix.abi }}
+      USE_BAZEL_VERSION: '7.7.0'
+      STEM_BAZEL_JOBS: '4'
+      STEM_HOST_CLANG: /usr/bin/clang-18
+    steps:
+      - name: Require a pinned commit
+        shell: bash
+        run: '[[ "$APP_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - name: Checkout the exact private STEM revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/stem
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN }}
+          persist-credentials: false
+          path: stem-app
+      - name: Verify the checked-out revision
+        run: test "$(git -C stem-app rev-parse HEAD)" = "$APP_SHA"
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk
+          df -h .
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-36 build-tools;36.1.0 ndk;28.2.13676358'
+      - name: Check host compiler
+        run: '"$STEM_HOST_CLANG" --version'
+      - name: Download the exact STEM model
+        run: |
+          curl --fail --location --retry 3 'https://github.com/Persie0/OnnxModels/releases/download/optimized-stem-v4/5stems_v4.tflite' --output "$RUNNER_TEMP/5stems.tflite"
+      - name: Build the matched core and Flex pair
+        run: stem-app/tools/android/build_flex_aar_pair.sh "$RUNNER_TEMP/5stems.tflite" "$RUNNER_TEMP/stem-runtime"
+      - name: Check both Java APIs and this Android ABI
+        run: python3 stem-app/tools/android/verify_flex_aars.py "$RUNNER_TEMP/stem-runtime" --abi "${{ matrix.abi }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stem-tensorflow-abi-${{ matrix.abi }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/stem-runtime/tensorflow-lite.aar
+            ${{ runner.temp }}/stem-runtime/tensorflow-lite-select-tf-ops.aar
+            ${{ runner.temp }}/stem-runtime/SHA256SUMS
+
+  candidate-apk:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc
+      - name: Require a pinned commit
+        shell: bash
+        run: '[[ "$APP_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - name: Checkout the exact private STEM revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/stem
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN }}
+          persist-credentials: false
+          path: stem-app
+      - name: Verify the checked-out revision
+        run: test "$(git -C stem-app rev-parse HEAD)" = "$APP_SHA"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.50.3'
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: stem-tensorflow-abi-*
+          path: ${{ runner.temp }}/stem-runtime-parts
+      - name: Assemble and verify the multi-ABI runtime
+        run: |
+          python3 stem-app/tools/android/assemble_flex_aars.py "$RUNNER_TEMP/stem-runtime-parts" "$RUNNER_TEMP/stem-runtime"
+          python3 stem-app/tools/android/verify_flex_aars.py "$RUNNER_TEMP/stem-runtime"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stem-tensorflow-2.22.0-candidate
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/stem-runtime/tensorflow-lite.aar
+            ${{ runner.temp }}/stem-runtime/tensorflow-lite-select-tf-ops.aar
+            ${{ runner.temp }}/stem-runtime/SHA256SUMS
+      - name: Compile and verify the private candidate
+        working-directory: stem-app
+        run: |
+          set -euo pipefail
+          bash tools/android/stage_flex_maven.sh "$RUNNER_TEMP/stem-runtime" "$RUNNER_TEMP/stem-maven"
+          PYTHONUNBUFFERED=1 bash -c '
+            flutter pub get --enforce-lockfile &&
+            STEM_TFLITE_MAVEN_REPO="$RUNNER_TEMP/stem-maven" flutter build apk --debug --no-pub --target-platform android-arm64,android-x64
+          ' >"$RUNNER_TEMP/private-candidate.log" 2>&1 || {
+            echo "::error::Private candidate APK compilation failed (build output withheld on public CI)."
+            exit 1
+          }
+          python3 tools/check_apk_page_alignment.py build/app/outputs/flutter-apk/app-debug.apk
+      - name: Enable the hosted runner's emulator acceleration
+        run: sudo chmod a+rw /dev/kvm
+      - name: Run five-stem inference on 16 KiB Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis_ps16k
+          arch: x86_64
+          ram-size: 4096M
+          script: bash stem-app/tools/android/run_five_stem_smoke.sh stem-app/build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/stem-runtime"
+ "$RUNNER_TEMP/private-apk-files.txt"; then
+            echo "::error::Legacy model data unexpectedly packaged."
+            exit 1
+          fi
           unzip -p "$apk" assets/5stems.tflite >"$RUNNER_TEMP/verified-model.tflite"
           echo "f76a7013f8071ce26fd664039659101b58b7b776f0cbf99896c5675d93ea0827  $RUNNER_TEMP/verified-model.tflite" | sha256sum -c -
   build:
