@@ -1,0 +1,41 @@
+name: Langton Ant continuous 4K
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/manimVideos
+          ref: 062120f
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libcairo2 fonts-dejavu-core fonts-lmodern
+          python -m pip install numpy scipy cairocffi av piper-tts
+          wget -q https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx -O /tmp/voice.onnx
+          wget -q https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json -O /tmp/voice.onnx.json
+      - name: Render and validate
+        working-directory: source/langtons-ant/continuous
+        run: |
+          python voice.py /tmp/voice.onnx
+          python sound.py
+          python film4k.py
+          sh mix4k.sh
+          ffmpeg -v error -xerror -i Langtons-Ant-4K.mp4 -map 0:v -f null -
+          sha256sum Langtons-Ant-4K.mp4 > Langtons-Ant-4K.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Persie0/Playground
+        working-directory: source/langtons-ant/continuous
+        run: |
+          gh release create langtons-ant-continuous-4k-2026 --target main --title "Langton's Ant — Continuous 4K Film" --notes "Continuous 4K film with synthesized guide narration, music and optional English captions. Source commit 062120f." Langtons-Ant-4K.mp4 Langtons-Ant-4K.sha256
