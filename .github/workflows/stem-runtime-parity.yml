@@ -1,0 +1,95 @@
+name: STEM runtime parity and install
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/stem-runtime-parity.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  APP_SHA: 805190468cadcaaf8142b83ca36482a105110348
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc
+      - name: Require a pinned commit
+        shell: bash
+        run: '[[ "$APP_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - name: Checkout the exact private STEM revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/stem
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN }}
+          persist-credentials: false
+          path: stem-app
+      - name: Verify the checked-out revision
+        run: test "$(git -C stem-app rev-parse HEAD)" = "$APP_SHA"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.50.3'
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: stem-tensorflow-2.22.0-candidate
+          run-id: 50650950638
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/stem-runtime
+      - name: Verify the exact runtime artifact
+        run: |
+          cd "$RUNNER_TEMP/stem-runtime"
+          sha256sum -c SHA256SUMS
+          python3 "$GITHUB_WORKSPACE/stem-app/tools/android/verify_flex_aars.py" "$PWD"
+      - name: Compile both versions privately
+        working-directory: stem-app
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          bash tools/android/stage_flex_maven.sh "$RUNNER_TEMP/stem-runtime" "$RUNNER_TEMP/stem-maven"
+          (
+            flutter pub get --enforce-lockfile &&
+            flutter test --no-pub --reporter expanded &&
+            flutter build apk --debug --no-pub --target-platform android-x64 &&
+            cp "$apk" "$RUNNER_TEMP/baseline.apk"
+          ) >"$RUNNER_TEMP/private-baseline.log" 2>&1 || { echo "::error::Private baseline build failed"; exit 1; }
+          (
+            STEM_TFLITE_MAVEN_REPO="$RUNNER_TEMP/stem-maven" flutter build apk --debug --no-pub --target-platform android-x64 &&
+            cp "$apk" "$RUNNER_TEMP/candidate.apk"
+          ) >"$RUNNER_TEMP/private-candidate.log" 2>&1 || { echo "::error::Private candidate build failed"; exit 1; }
+          python3 tools/check_apk_page_alignment.py "$RUNNER_TEMP/candidate.apk"
+      - name: Enable the hosted runner's emulator acceleration
+        run: sudo chmod a+rw /dev/kvm
+      - name: Compare both runtimes on the same 4 KiB Android emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          script: bash stem-app/tools/android/run_five_stem_parity.sh "$RUNNER_TEMP/baseline.apk" "$RUNNER_TEMP/candidate.apk" "$RUNNER_TEMP/stem-runtime"
+      - name: Install and launch the candidate on 16 KiB Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis_ps16k
+          arch: x86_64
+          ram-size: 4096M
+          script: |
+            test "$(adb shell getconf PAGE_SIZE | tr -d '\r')" = 16384
+            adb install "$RUNNER_TEMP/candidate.apk"
+            adb shell am start -W -n com.persie.stem/.MainActivity >"$RUNNER_TEMP/private-launch.log"
+            sleep 5
+            grep -q '^Status: ok' "$RUNNER_TEMP/private-launch.log"
+            adb shell pidof com.persie.stem >/dev/null
+            echo "STEM_INSTALLED_LAUNCH_PASS"
