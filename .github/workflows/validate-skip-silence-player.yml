@@ -6,6 +6,11 @@ on:
     paths:
       - '.github/workflows/validate-skip-silence-player.yml'
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: SkipSilencePlayer branch, tag or commit to validate
+        required: true
+        default: main
 
 permissions:
   contents: read
@@ -13,46 +18,69 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
           repository: Persie0/SkipSilencePlayer
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          ref: ${{ inputs.source_ref || '588921cfe0f71fdefd09f4557adb6d9d8e12d353' }}
           path: target
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
-
-      - uses: gradle/actions/setup-gradle@v5
-
-      - name: Build Android
+          java-version: '21'
+      - name: Install Android SDK 37
+        run: |
+          SDK_HOME="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDK_MANAGER="$(find "$SDK_HOME/cmdline-tools" -type f -name sdkmanager | head -1)"
+          echo "ANDROID_HOME=$SDK_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_HOME" >> "$GITHUB_ENV"
+          yes | "$SDK_MANAGER" --licenses > /dev/null || true
+          "$SDK_MANAGER" --install "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests, build, lint and release manifest
+        working-directory: target/kotlin-android
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintRelease :app:processReleaseMainManifest
+      - name: Check release manifest excludes all-files access
         working-directory: target/kotlin-android
         run: |
-          chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --stacktrace
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          manifests = list(Path("app/build/intermediates/merged_manifests/release").rglob("AndroidManifest.xml"))
+          if not manifests:
+              manifests = list(Path("app/build/intermediates/merged_manifest/release").rglob("AndroidManifest.xml"))
+          assert manifests, "Release merged manifest not found"
+          android = "{http://schemas.android.com/apk/res/android}name"
+          for path in manifests:
+              root = ET.parse(path).getroot()
+              assert not any(e.get(android) == "android.permission.MANAGE_EXTERNAL_STORAGE" for e in root.findall("uses-permission")), f"All files access found in {path}"
+          print("Release manifest excludes MANAGE_EXTERNAL_STORAGE")
+          PY
 
   ios:
-    needs: android
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
           repository: Persie0/SkipSilencePlayer
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          ref: ${{ inputs.source_ref || '588921cfe0f71fdefd09f4557adb6d9d8e12d353' }}
           path: target
-
+      - name: Test quota and savings logic
+        working-directory: target
+        run: |
+          swiftc swift-ios/SkipSilencePlayer/DailyFileQuota.swift \
+            swift-ios/SkipSilencePlayer/SavedTimeMath.swift \
+            swift-ios/SkipSilencePlayer/ProEntitlementPolicy.swift \
+            swift-ios/Tests/DailyFileQuotaHarness.swift -o "$RUNNER_TEMP/quota-test"
+          "$RUNNER_TEMP/quota-test"
       - name: Build iOS simulator
         working-directory: target/swift-ios
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project SkipSilencePlayer.xcodeproj \
-            -scheme SkipSilencePlayer \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath .derived \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+        run: >-
+          xcodebuild -project SkipSilencePlayer.xcodeproj
+          -scheme SkipSilencePlayer -configuration Debug
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO build
