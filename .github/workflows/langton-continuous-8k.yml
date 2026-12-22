@@ -1,0 +1,49 @@
+name: Langton Ant 8K 60fps narrated
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/manimVideos
+          ref: 699deb9704d12a141f0059e6026ecb5485398ab8
+          path: source
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libcairo2 fonts-dejavu-core fonts-lmodern
+          python -m pip install numpy scipy cairocffi av
+      - name: Render 8K 60fps
+        working-directory: source/langtons-ant/continuous
+        run: |
+          cp narration-recording/timing.json timing.json
+          cp narration-recording/full_narration.wav guide.wav
+          python sound.py
+          python film8k.py
+          sh finish8k.sh
+      - name: Verify native dimensions and frames
+        working-directory: source/langtons-ant/continuous
+        run: |
+          python - <<'PY'
+          import json,math,subprocess
+          n=math.ceil(sum(json.load(open('timing.json')))*60)
+          info=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height,r_frame_rate,nb_frames','-of','json','Langtons-Ant-8K-60fps.mp4']))['streams'][0]
+          assert (info['width'],info['height'],info['r_frame_rate'],int(info['nb_frames'])) == (7680,4320,'60/1',n),info
+          print(info)
+          PY
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Persie0/Playground
+        working-directory: source/langtons-ant/continuous
+        run: |
+          gh release create langtons-ant-continuous-8k60-narrated --target main --title "Langton's Ant — 8K 60fps Narrated Film" --notes "Native 7680 × 4320 at 60 fps, with the supplied narration, music and optional English subtitles. Source commit 699deb9704d12a141f0059e6026ecb5485398ab8." Langtons-Ant-8K-60fps.mp4 Langtons-Ant-8K-60fps.sha256
