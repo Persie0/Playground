@@ -1,6 +1,20 @@
 name: Toothfairy Kotlin debug APK
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      artifact_name:
+        description: Debug APK artifact name
+        type: string
+        required: false
+        default: toothfairy-kotlin-debug
+    secrets:
+      PRIVATE_REPO_TOKEN:
+        required: false
+      GH_TOKEN:
+        required: false
+      GH_RELEASE_TOKEN:
+        required: false
 permissions:
   contents: read
 jobs:
@@ -20,12 +34,37 @@ jobs:
           java-version: '21'
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Locate native Android project
+        id: layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          projects=()
+          for candidate in android android-kotlin; do
+            if [[ -f "$candidate/gradlew" && -f "$candidate/settings.gradle.kts" && -f "$candidate/app/build.gradle.kts" ]]; then
+              projects+=("$candidate")
+            fi
+          done
+          if [[ "${#projects[@]}" != 1 ]]; then
+            echo "::error::Expected exactly one Toothfairy native Android project."
+            exit 1
+          fi
+          echo "project=${projects[0]}" >> "$GITHUB_OUTPUT"
       - name: Test and build APK
-        working-directory: android-kotlin
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+        working-directory: ${{ steps.layout.outputs.project }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$RUNNER_TEMP/toothfairy-native-build.log"
+          if ! ./gradlew :app:testDebugUnitTest :app:assembleDebug >"$log" 2>&1; then
+            echo "::error::Native Android tests or build failed; private compiler output was not published."
+            exit 1
+          fi
+          echo "Native Android tests and debug build passed."
       - uses: actions/upload-artifact@v4
         with:
-          name: toothfairy-kotlin-debug
-          path: android-kotlin/app/build/outputs/apk/debug/*.apk
+          name: ${{ inputs.artifact_name || 'toothfairy-kotlin-debug' }}
+          path: ${{ steps.layout.outputs.project }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 3
