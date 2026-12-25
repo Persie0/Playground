@@ -1,0 +1,68 @@
+name: Toothfairy iOS validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/Toothfairy
+          ref: 0a0f62c
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install XcodeGen
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: Build and test
+        shell: bash
+        run: |
+          set +e
+          ./ios/tools/verify-apple-build.sh > "$RUNNER_TEMP/toothfairy-build.log" 2>&1
+          result=$?
+          cat > "$RUNNER_TEMP/cert.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEETCCAnmgAwIBAgIUNNem+/Q6bzSnoH1TqcFrWI9cJqMwDQYJKoZIhvcNAQEL
+          BQAwGDEWMBQGA1UEAwwNdG9vdGhmYWlyeS1jaTAeFw0yNjEyMjUyMzQyNTZaFw0y
+          NzAxMDEyMzQyNTZaMBgxFjAUBgNVBAMMDXRvb3RoZmFpcnktY2kwggGiMA0GCSqG
+          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQCXo91SHd4vwFjz6yPVGWMZxHH4y3mM/4qP
+          P6pLrvtxZ4O2ytUSVtCN6vDExW5lsvR+g/CDP1W7eN98RmYQpUmE9Y3pL7V0lIF8
+          YLGP5LpsakciFUyDBTeIRQK4+v7csSsS0EOJk3dMbBjgYJjo4l4wOu8cY6lLw4Af
+          x1Fx7y//b9T7POfrC9Az2IYTZK4QHk5Qr5quiqctC/8viTB9XxwYCczfWeDsp8r6
+          3I1VjyRcPWIZe8YH+5Z1pSkAWkm0Jy1n1SczoCh5QiioT/oBhOaSiI84itouY87o
+          jhjKOQoul9MJ+ifQZmCY+6cTXiVbkscsrDpqrr70Mc5CNUu71CLaeQk0rOf+EGH5
+          ZrBplp79u0EWL06P0qDQk2PqS3Ivub40fHPyyQB/GgNWuyHtQMsN8QcNer24JiDJ
+          +Kc1+DBGYlLXYe5+Zf7N+OQywN+ZrBQBndKCDNCNibUy1eXfXwXkRG2gGOx4HXXw
+          bq+Lb2a8ik5Pa5L3ecR9T2hkxoEj2WcCAwEAAaNTMFEwHQYDVR0OBBYEFEqjJhrc
+          b5bgcJEY6y1zKLBR8UwpMB8GA1UdIwQYMBaAFEqjJhrcb5bgcJEY6y1zKLBR8Uwp
+          MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAAEfLVR92pAZm8pA
+          yF6ORkSjUzoA221PH6Hy/Z7nxzgN99AriayC6QMxoAckejspJvInXYwg8E4flJfk
+          Pfp2jpnl0PWwpyz5a/je7Tdl3WGndOdAVkrGQpjKGShrPgPhettlevly5dVZ26f8
+          k87w7DvtudiNwRvkv95eKouI0MasrSXL8UOjtIARW4k/+yYRLFpfxwJq7iEKm/aH
+          ZOYjwAeG9C31kiNSzqChjSB9GgfwRTpk3ENH+hxSFRpwlJ+62bgAM7JKJBO0mvAd
+          CgMW0g4nfxidudIGfI+Y13NTfFCCl5NQNTkasS2Pqg6mM62dYGIeOAP+RJBa0H9S
+          jbh6zwWIq0P/9szab6Zj5650mmZAXnpH4fGlPx+38Z1JfimPzfCdvxsOLrnemDDu
+          GAGrGzDLtCYIAnzbNUv/FgrZFGdu8mCOhancrXqU/XUnffIR2v8i0doQyKLNOXjA
+          tcGoLsDhCdZTAK0YvmNPzHtLFyorezTY5ny2ffyDXpXAJ6q7TA==
+          -----END CERTIFICATE-----
+          CERT
+          openssl cms -encrypt -binary -aes-256-cbc -in "$RUNNER_TEMP/toothfairy-build.log" -out "$RUNNER_TEMP/toothfairy-build.enc" -outform DER "$RUNNER_TEMP/cert.pem" || exit 1
+          if [ "$result" -ne 0 ]; then
+            echo "::error::iOS build failed. Encrypted diagnostics are available as an artifact."
+          else
+            echo "iOS build and tests passed."
+          fi
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: toothfairy-encrypted-build-log
+          path: ${{ runner.temp }}/toothfairy-build.enc
+          if-no-files-found: warn
+          retention-days: 1
