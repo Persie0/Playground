@@ -7,7 +7,7 @@ adb wait-for-device
 adb shell getprop sys.boot_completed | grep -q 1
 adb shell getprop ro.build.version.sdk | tee qa-output/android-api.txt
 adb install -r qa-output/flowforge-qa-debug.apk | tee qa-output/install.txt
-PKG="com.flowforge.game"
+PKG="at.persie0.gridveer"
 APP_ID="$(adb shell cmd package resolve-activity --brief "$PKG" | tr -d '\r' | tail -1)"
 if [[ "$APP_ID" != *"/"* ]]; then
   echo "Could not resolve launcher activity for $PKG" >&2
@@ -74,7 +74,7 @@ adb shell dumpsys gfxinfo "$PKG" > qa-output/gfxinfo.txt
 adb logcat -d -b crash > qa-output/crash-log.txt || true
 # Android's crash buffer can contain unrelated app crashes; only attribute
 # a crash if the Flow Forge process/package occurs in the same buffer.
-if grep -Eq "com.flowforge.game|GodotApp" qa-output/crash-log.txt; then
+if grep -Fq -e "$PKG" -e "GodotApp" qa-output/crash-log.txt; then
   echo "Android crash buffer contains an application crash" >&2
   exit 1
 fi
