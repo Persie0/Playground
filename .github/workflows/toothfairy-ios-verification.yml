@@ -24,7 +24,21 @@ jobs:
         shell: bash
         run: |
           set +e
-          ./ios/tools/verify-apple-build.sh > "$RUNNER_TEMP/toothfairy-build.log" 2>&1
+          ./ios/tools/verify-apple-build.sh > "$RUNNER_TEMP/toothfairy-build.log" 2>&1 &
+          build_pid=$!
+          while kill -0 "$build_pid" 2>/dev/null; do
+            sleep 60
+            if grep -q "Test Suite.*started" "$RUNNER_TEMP/toothfairy-build.log"; then
+              echo "Simulator tests have started."
+            elif grep -q "xcodebuild" "$RUNNER_TEMP/toothfairy-build.log"; then
+              echo "Xcode build has started."
+            elif grep -q "portable" "$RUNNER_TEMP/toothfairy-build.log"; then
+              echo "Portable checks have started."
+            else
+              echo "Preparing verification."
+            fi
+          done
+          wait "$build_pid"
           result=$?
           cat > "$RUNNER_TEMP/cert.pem" <<'CERT'
           -----BEGIN CERTIFICATE-----
