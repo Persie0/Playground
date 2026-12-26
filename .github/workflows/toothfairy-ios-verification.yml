@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ./ios/tools/verify-apple-build.sh > "$RUNNER_TEMP/toothfairy-build.log" 2>&1 &
+          (cd ios && ./tools/prepare-renderer.sh && ./tools/prepare-motion.sh && xcodegen generate && device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(p["udid"] for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for p in ds if p["name"].startswith("iPhone")))') && xcodebuild -project Toothfairy.xcodeproj -scheme Toothfairy -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$PWD/DerivedData" build && xcrun simctl boot "$device" && xcrun simctl bootstatus "$device" -b && xcrun simctl install "$device" DerivedData/Build/Products/Debug-iphonesimulator/Toothfairy.app && xcrun simctl launch "$device" com.toothfairy.nativeapp.ios && sleep 45 && xcrun simctl spawn "$device" launchctl list | grep com.toothfairy.nativeapp.ios) > "$RUNNER_TEMP/toothfairy-build.log" 2>&1 &
           build_pid=$!
           while kill -0 "$build_pid" 2>/dev/null; do
             sleep 60
@@ -42,9 +42,9 @@ jobs:
           result=$?
           if [ "$result" -ne 0 ]; then
             echo "=== SIMULATOR CRASH REPORTS ===" >> "$RUNNER_TEMP/toothfairy-build.log"
-            find "$HOME/Library/Logs/DiagnosticReports" -type f -iname '*Toothfairy*' -exec cat {} \; >> "$RUNNER_TEMP/toothfairy-build.log" 2>&1 || true
-            find "$HOME/Library/Developer/CoreSimulator/Devices" -path '*/Logs/DiagnosticReports/*' -type f -iname '*Toothfairy*' -exec cat {} \; >> "$RUNNER_TEMP/toothfairy-build.log" 2>&1 || true
-            xcrun simctl spawn booted log show --last 20m --style compact --predicate 'process == "Toothfairy"' >> "$RUNNER_TEMP/toothfairy-build.log" 2>&1 || true
+            find "$HOME/Library/Logs/DiagnosticReports" -type f \( -iname '*Toothfairy*' -o -iname '*SimMetalHost*' \) -exec cat {} \; >> "$RUNNER_TEMP/toothfairy-build.log" 2>&1 || true
+            find "$HOME/Library/Developer/CoreSimulator/Devices" -path '*/Logs/DiagnosticReports/*' -type f \( -iname '*Toothfairy*' -o -iname '*SimMetalHost*' \) -exec cat {} \; >> "$RUNNER_TEMP/toothfairy-build.log" 2>&1 || true
+            xcrun simctl spawn booted log show --last 20m --style compact --predicate 'process == "Toothfairy" OR process == "SimMetalHost"' >> "$RUNNER_TEMP/toothfairy-build.log" 2>&1 || true
           fi
           cat > "$RUNNER_TEMP/cert.pem" <<'CERT'
           -----BEGIN CERTIFICATE-----
