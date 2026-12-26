@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/Toothfairy
-          ref: 09767c8b12091acb89a833a3654c731364c39816
+          ref: 9d50890d2d4ee3e5575ef7158b11b680de394b38
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          (cd ios && ./tools/prepare-renderer.sh && ./tools/prepare-motion.sh && xcodegen generate && device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(p["udid"] for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for p in ds if p["name"].startswith("iPhone")))') && xcodebuild -project Toothfairy.xcodeproj -scheme Toothfairy -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$PWD/DerivedData" build && xcrun simctl boot "$device" && xcrun simctl bootstatus "$device" -b && xcrun simctl install "$device" DerivedData/Build/Products/Debug-iphonesimulator/Toothfairy.app && xcrun simctl launch "$device" com.toothfairy.nativeapp.ios && sleep 45 && xcrun simctl spawn "$device" launchctl list | grep com.toothfairy.nativeapp.ios) > "$RUNNER_TEMP/toothfairy-build.log" 2>&1 &
+          ./ios/tools/verify-apple-build.sh > "$RUNNER_TEMP/toothfairy-build.log" 2>&1 &
           build_pid=$!
           while kill -0 "$build_pid" 2>/dev/null; do
             sleep 60
@@ -73,9 +73,6 @@ jobs:
           -----END CERTIFICATE-----
           CERT
           openssl cms -encrypt -binary -aes-256-cbc -in "$RUNNER_TEMP/toothfairy-build.log" -out "$RUNNER_TEMP/toothfairy-build.enc" -outform DER "$RUNNER_TEMP/cert.pem" || exit 1
-          echo ENCRYPTED_LOG_BEGIN
-          base64 < "$RUNNER_TEMP/toothfairy-build.enc"
-          echo ENCRYPTED_LOG_END
           if [ "$result" -ne 0 ]; then
             echo "::error::iOS build failed. Encrypted diagnostics are available as an artifact."
           else
