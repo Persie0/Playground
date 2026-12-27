@@ -3,9 +3,6 @@ name: Flow Forge - adaptive endless main validation (public Playground)
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/flowforge-adaptive-validation.yml'
 
 permissions:
   contents: write
@@ -26,15 +23,16 @@ jobs:
             clone --depth=1 --branch=main https://github.com/Persie0/flowforge.git source
           echo "FLOWFORGE_SHA=$(git -C source rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Download official stable Godot 4.7.2
+      - name: Download official stable Godot 4.8
         run: |
           set -euo pipefail
           wget --quiet --show-progress --progress=dot:giga \
-            'https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip' \
+            'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip' \
             -O /tmp/godot.zip
+          echo "df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893  /tmp/godot.zip" | sha256sum -c -
           unzip -q /tmp/godot.zip -d /tmp
-          chmod +x /tmp/Godot_v4.7.2-stable_linux.x86_64
-          /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --version
+          chmod +x /tmp/Godot_v4.8-stable_linux.x86_64
+          /tmp/Godot_v4.8-stable_linux.x86_64 --headless --version
 
       - name: Validate pinned RevenueCat installer syntax
         run: bash -n source/tools/install-revenuecat.sh
@@ -42,7 +40,7 @@ jobs:
       - name: Import project and compile GDScript
         run: |
           set -euo pipefail
-          /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --editor --path source --quit 2>&1 | tee import.log
+          /tmp/Godot_v4.8-stable_linux.x86_64 --headless --editor --path source --quit 2>&1 | tee import.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' import.log; then exit 1; fi
 
       - name: Render bounded native screenshots at 540x960 and 540x1200
@@ -128,8 +126,8 @@ jobs:
                       print("UI_CAPTURE_OK ", number)
               quit()
           GDSCRIPT
-          timeout 35s xvfb-run -a -s '-screen 0 1080x1920x24' /tmp/Godot_v4.7.2-stable_linux.x86_64 --audio-driver Dummy --path source --script res://tests/ci_ui_capture.gd --resolution 540x960 2>&1 | tee capture.log
-          FLOW_TALL=1 timeout 35s xvfb-run -a -s '-screen 0 1080x1920x24' /tmp/Godot_v4.7.2-stable_linux.x86_64 --audio-driver Dummy --path source --script res://tests/ci_ui_capture.gd --resolution 540x1200 2>&1 | tee -a capture.log
+          timeout 35s xvfb-run -a -s '-screen 0 1080x1920x24' /tmp/Godot_v4.8-stable_linux.x86_64 --audio-driver Dummy --path source --script res://tests/ci_ui_capture.gd --resolution 540x960 2>&1 | tee capture.log
+          FLOW_TALL=1 timeout 35s xvfb-run -a -s '-screen 0 1080x1920x24' /tmp/Godot_v4.8-stable_linux.x86_64 --audio-driver Dummy --path source --script res://tests/ci_ui_capture.gd --resolution 540x1200 2>&1 | tee -a capture.log
           grep -q 'UI_CAPTURE_TALL_OK' capture.log
 
       - name: Upload visual screenshots
@@ -145,7 +143,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          timeout 120s /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --script res://tests/level_tests.gd --quit-after 500 2>&1 | tee levels.log
+          timeout 120s /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --script res://tests/level_tests.gd --quit-after 500 2>&1 | tee levels.log
           grep -q 'levels validated' levels.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' levels.log; then exit 1; fi
 
@@ -153,7 +151,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          timeout 100s /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --script res://tests/gameplay_tests.gd 2>&1 | tee gameplay.log
+          timeout 100s /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --script res://tests/gameplay_tests.gd 2>&1 | tee gameplay.log
           grep -q 'gameplay interactions and 60 level completions validated' gameplay.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' gameplay.log; then exit 1; fi
 
@@ -161,7 +159,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --script res://tests/economy_tests.gd 2>&1 | tee economy.log
+          /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --script res://tests/economy_tests.gd 2>&1 | tee economy.log
           grep -q 'fail-closed IAP tests validated' economy.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' economy.log; then exit 1; fi
 
@@ -169,14 +167,14 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          timeout 300s /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --script res://tests/endless_tests.gd 2>&1 | tee endless.log
+          timeout 300s /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --script res://tests/endless_tests.gd 2>&1 | tee endless.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' endless.log; then exit 1; fi
 
       - name: Adaptive real-input and replay tests
         continue-on-error: true
         run: |
           set -euo pipefail
-          timeout 150s /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --script res://tests/endless_gameplay_tests.gd 2>&1 | tee adaptive_gameplay.log
+          timeout 150s /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --script res://tests/endless_gameplay_tests.gd 2>&1 | tee adaptive_gameplay.log
           grep -q 'adaptive endless gameplay validated' adaptive_gameplay.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' adaptive_gameplay.log; then exit 1; fi
 
@@ -184,7 +182,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          timeout 90s /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --script res://tests/migration_tests.gd 2>&1 | tee migration.log
+          timeout 90s /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --script res://tests/migration_tests.gd 2>&1 | tee migration.log
           grep -q 'legacy save migration validated' migration.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' migration.log; then exit 1; fi
 
@@ -192,14 +190,14 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          timeout 100s /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --script res://tests/director_sim.gd 2>&1 | tee director_sim.log
+          timeout 100s /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --script res://tests/director_sim.gd 2>&1 | tee director_sim.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' director_sim.log; then exit 1; fi
 
       - name: Game scene smoke test
         continue-on-error: true
         run: |
           set -euo pipefail
-          /tmp/Godot_v4.7.2-stable_linux.x86_64 --headless --path source --quit-after 100 2>&1 | tee smoke.log
+          /tmp/Godot_v4.8-stable_linux.x86_64 --headless --path source --quit-after 100 2>&1 | tee smoke.log
           if grep -Ei '(SCRIPT ERROR|Parse Error|ERROR:)' smoke.log; then exit 1; fi
 
       - name: Validation logs
