@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Persie0/BackgroundVideoRemover
-          ref: 45a7ded075c893b05f6c4ed37a7ac4e255fb0752
+          ref: 6106a226c2274d29eb97657a589941c01665a09e
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
       - name: Install XcodeGen
@@ -30,7 +30,10 @@ jobs:
             cd ios
             xcodegen generate
             device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(v["udid"] for runtime in sorted(d,reverse=True) if ".iOS-" in runtime for v in d[runtime] if v.get("isAvailable") and "iPhone" in v["name"]))')"
-            xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO -only-testing:BackgroundVideoRemoverTests CODE_SIGNING_ALLOWED=NO test
+            echo "STAGE_BUILD_FOR_TESTING"
+            xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO build-for-testing
+            echo "STAGE_TEST_WITHOUT_BUILDING"
+            xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO -only-testing:BackgroundVideoRemoverTests CODE_SIGNING_ALLOWED=NO test-without-building
           ) > "$RUNNER_TEMP/private-build.log" 2>&1 &
           build_pid=$!
           while kill -0 "$build_pid" 2>/dev/null; do
@@ -67,6 +70,29 @@ jobs:
           CERT
           openssl cms -encrypt -binary -aes-256-cbc -in "$RUNNER_TEMP/private-build.log" -out "$RUNNER_TEMP/background-video-remover-build.enc" -outform DER "$RUNNER_TEMP/cert.pem" || exit 1
           if [ "$result" -ne 0 ]; then
+            # Emit only allowlisted diagnostic categories, not private log text.
+            python3 - "$RUNNER_TEMP/private-build.log" <<'PY'
+          import sys, re
+          from pathlib import Path
+          s = Path(sys.argv[1]).read_text(errors="replace")
+          print("Stage:", "testing" if "STAGE_TEST_WITHOUT_BUILDING" in s else "build")
+          patterns = [
+              ("actor isolation", r"actor.isolated|main actor|nonisolated"),
+              ("type inference", r"unable to type.check|cannot infer|generic parameter|ambiguous"),
+              ("argument mismatch", r"cannot convert|extra argument|missing argument|argument type|closure expects|contextual closure"),
+              ("API missing", r"has no member|cannot find .* in scope|unavailable|no exact matches"),
+              ("syntax", r"expected |consecutive statements|extraneous|unterminated"),
+              ("file/target configuration", r"no such module|no such file|unable to find a destination|does not contain"),
+              ("test assertion", r"XCTAssert|XCTUnwrap|failed -"),
+              ("device/runtime", r"failed to boot|simulator|launch.*failed|VisionError"),
+          ]
+          for line in s.splitlines():
+              if "error:" not in line and " failed " not in line: continue
+              m = re.search(r"(EditorView\.swift|VideoProcessor\.swift|VideoPipelineTests\.swift):(\d+):(\d+):", line)
+              source = f"{m[1]}:{m[2]}:{m[3]}" if m else "other location"
+              cats = [label for label, regexp in patterns if re.search(regexp, line, re.I)]
+              if cats or m: print("Category:", source, ", ".join(cats) or "other compile error")
+          PY
             echo "::error::Private iOS build/test failed; encrypted diagnostics available."
             exit "$result"
           fi
