@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/BackgroundVideoRemover
-          ref: 30167a1aeee7d82acd4aca636dd3945593bf3b7b
+          ref: cb83acc11e1ce1db2f179e8cdbc34f2aec906f69
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
       - name: Validate Apple targets (encrypted diagnostics)
@@ -32,7 +32,7 @@ jobs:
           logfile="$RUNNER_TEMP/private-apple-check.log"
           (
             set -euo pipefail
-            test "$(git rev-parse HEAD)" = "30167a1aeee7d82acd4aca636dd3945593bf3b7b"
+            test "$(git rev-parse HEAD)" = "cb83acc11e1ce1db2f179e8cdbc34f2aec906f69"
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-version
             xcrun --sdk macosx --show-sdk-version
@@ -75,8 +75,8 @@ jobs:
             cd ios
             xcodegen generate
             verify_debug_linkage() {
-              local products="$1" app executable debug
-              app="$(find "$products" -maxdepth 1 -type d -name '*.app' -print -quit)"
+              local app="$1" executable debug
+              test -d "$app"
               if [[ -d "$app/Contents" ]]; then
                 executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
               else
@@ -92,7 +92,7 @@ jobs:
             if [[ "$CHECK_STAGE" == "macos" ]]; then
               echo STAGE_MACOS_TESTS
               xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemoverMac -destination "platform=macOS" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/derived-mac-tests" CODE_SIGNING_ALLOWED=NO test
-              verify_debug_linkage "$RUNNER_TEMP/derived-mac-tests/Build/Products/Debug"
+              verify_debug_linkage "$RUNNER_TEMP/derived-mac-tests/Build/Products/Debug/BackgroundVideoRemoverMac.app"
               echo STAGE_MACOS_RELEASE
               xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemoverMac -configuration Release -destination "generic/platform=macOS" ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO -derivedDataPath "$RUNNER_TEMP/derived-mac-release" CODE_SIGNING_ALLOWED=NO build
               executable="$RUNNER_TEMP/derived-mac-release/Build/Products/Release/BackgroundVideoRemoverMac.app/Contents/MacOS/BackgroundVideoRemoverMac"
@@ -108,7 +108,7 @@ jobs:
               xcrun simctl boot "$device" || true
               xcrun simctl bootstatus "$device" -b
               xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/derived-ios" CODE_SIGNING_ALLOWED=NO build-for-testing
-              verify_debug_linkage "$RUNNER_TEMP/derived-ios/Build/Products/Debug-iphonesimulator"
+              verify_debug_linkage "$RUNNER_TEMP/derived-ios/Build/Products/Debug-iphonesimulator/BackgroundVideoRemover.app"
               echo STAGE_IOS_UNIT_TESTS
               status=0
               xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/derived-ios" -only-testing:BackgroundVideoRemoverTests CODE_SIGNING_ALLOWED=NO test-without-building || status=$?
@@ -129,7 +129,10 @@ jobs:
           pid=$!
           while kill -0 "$pid" 2>/dev/null; do
             sleep 30
-            if kill -0 "$pid" 2>/dev/null; then echo "Apple parity check running."; fi
+            if kill -0 "$pid" 2>/dev/null; then
+              stage="$(grep -E '^STAGE_(RUST_HOST_TESTS|XCFRAMEWORK|MACOS_TESTS|MACOS_RELEASE|IOS_SIMULATOR|IOS_UNIT_TESTS|IOS_UI_TESTS|IOS_DEVICE_RELEASE)$' "$logfile" | tail -1 || true)"
+              echo "Apple parity check running: ${stage:-setup}"
+            fi
           done
           status=0
           wait "$pid" || status=$?
@@ -161,6 +164,7 @@ jobs:
           -----END CERTIFICATE-----
           CERT
           openssl cms -encrypt -binary -aes-256-cbc -in "$logfile" -out "$RUNNER_TEMP/apple-parity.enc" -outform DER "$RUNNER_TEMP/diagnostics-cert.pem" || exit 1
+          grep -E '^STAGE_(RUST_HOST_TESTS|XCFRAMEWORK|MACOS_TESTS|MACOS_RELEASE|IOS_SIMULATOR|IOS_UNIT_TESTS|IOS_UI_TESTS|IOS_DEVICE_RELEASE)$|^UNIT_TEST_STATUS=[0-9]+$|^UI_TEST_STATUS=[0-9]+$|^Executed [0-9]+ tests?, with [0-9]+ failures? \([0-9]+ unexpected\)( in [0-9.]+ .*seconds)?$' "$logfile" | tail -18 || true
           if [[ "$status" -ne 0 ]]; then
             echo "::error::Apple parity check failed; encrypted diagnostics available."
             exit "$status"
