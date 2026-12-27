@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/BackgroundVideoRemover
-          ref: cb83acc11e1ce1db2f179e8cdbc34f2aec906f69
+          ref: f3109f7359c17915a3070fd70bd624fa9b499217
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
       - name: Validate Apple targets (encrypted diagnostics)
@@ -32,7 +32,7 @@ jobs:
           logfile="$RUNNER_TEMP/private-apple-check.log"
           (
             set -euo pipefail
-            test "$(git rev-parse HEAD)" = "cb83acc11e1ce1db2f179e8cdbc34f2aec906f69"
+            test "$(git rev-parse HEAD)" = "f3109f7359c17915a3070fd70bd624fa9b499217"
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-version
             xcrun --sdk macosx --show-sdk-version
@@ -164,7 +164,27 @@ jobs:
           -----END CERTIFICATE-----
           CERT
           openssl cms -encrypt -binary -aes-256-cbc -in "$logfile" -out "$RUNNER_TEMP/apple-parity.enc" -outform DER "$RUNNER_TEMP/diagnostics-cert.pem" || exit 1
-          grep -E '^STAGE_(RUST_HOST_TESTS|XCFRAMEWORK|MACOS_TESTS|MACOS_RELEASE|IOS_SIMULATOR|IOS_UNIT_TESTS|IOS_UI_TESTS|IOS_DEVICE_RELEASE)$|^UNIT_TEST_STATUS=[0-9]+$|^UI_TEST_STATUS=[0-9]+$|^Executed [0-9]+ tests?, with [0-9]+ failures? \([0-9]+ unexpected\)( in [0-9.]+ .*seconds)?$' "$logfile" | tail -18 || true
+          python3 - "$logfile" <<'PY'
+          import hashlib, re, sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          stages = {"STAGE_RUST_HOST_TESTS", "STAGE_XCFRAMEWORK", "STAGE_MACOS_TESTS", "STAGE_MACOS_RELEASE", "STAGE_IOS_SIMULATOR", "STAGE_IOS_UNIT_TESTS", "STAGE_IOS_UI_TESTS", "STAGE_IOS_DEVICE_RELEASE"}
+          count = re.compile(r"Executed (\d+) tests?, with (\d+) failures? \((\d+) unexpected\)")
+          case = re.compile(r"^Test Case '-\[([A-Za-z0-9_]+\.[A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' (failed|skipped)")
+          failures, skips = set(), set()
+          for line in lines:
+              s = line.strip()
+              if s in stages or re.fullmatch(r"(UNIT|UI)_TEST_STATUS=\d+", s):
+                  print(s)
+              if match := count.match(s):
+                  print("Test count:", *(int(v) for v in match.groups()))
+              if match := case.match(s):
+                  identity = hashlib.sha256((match[1]+"."+match[2]).encode()).hexdigest()[:12]
+                  (failures if match[3] == "failed" else skips).add(identity)
+          for identity in sorted(failures):
+              print("Failed test ID:", identity)
+          print("Skipped test IDs:", len(skips))
+          PY
           if [[ "$status" -ne 0 ]]; then
             echo "::error::Apple parity check failed; encrypted diagnostics available."
             exit "$status"
