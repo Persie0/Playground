@@ -2,10 +2,6 @@ name: FlowForge - Android 16 emulator and difficulty gates (public Playground)
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/flowforge-android-release-gates.yml'
-      - 'scripts/flowforge_emulator_smoke.sh'
 
 permissions:
   contents: write
@@ -15,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 48
     env:
-      GODOT_BIN: /tmp/Godot_v4.7.2-stable_linux.x86_64
+      GODOT_BIN: /tmp/Godot_v4.8-stable_linux.x86_64
     steps:
       - name: Checkout public Playground QA scripts
         uses: actions/checkout@v4
@@ -79,24 +75,29 @@ jobs:
             echo 'ANDROID_SDK_TOOLS_PASS'
           } 2>&1 | tee qa-output/sdk.log
 
-      - name: Download Godot 4.7.2 and matching Android export template
+      - name: Download Godot 4.8 and matching Android export template
         id: templates
         run: |
           set -euo pipefail
           wget --quiet --show-progress --progress=dot:giga \
-            'https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip' -O /tmp/godot.zip
+            'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip' -O /tmp/godot.zip
+          echo "df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893  /tmp/godot.zip" | sha256sum -c -
           unzip -q /tmp/godot.zip -d /tmp
           chmod +x "$GODOT_BIN"
           "$GODOT_BIN" --headless --version
           wget --quiet --show-progress --progress=dot:giga \
-            'https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz' -O /tmp/godot-export.tpz
-          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+            'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz' -O /tmp/godot-export.tpz
+          echo "b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78  /tmp/godot-export.tpz" | sha256sum -c -
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.8.stable"
           unzip -j -o /tmp/godot-export.tpz 'templates/android_debug.apk' \
-            -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
-          unzip -j -o /tmp/godot-export.tpz 'templates/android_source.zip' \
-            -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
-          test -s "$HOME/.local/share/godot/export_templates/4.7.2.stable/android_debug.apk"
-          test -s "$HOME/.local/share/godot/export_templates/4.7.2.stable/android_source.zip"
+            -d "$HOME/.local/share/godot/export_templates/4.8.stable"
+          unzip -j -o /tmp/godot-export.tpz 'templates/android_source.zip' 'templates/version.txt' \
+            -d "$HOME/.local/share/godot/export_templates/4.8.stable"
+          test -s "$HOME/.local/share/godot/export_templates/4.8.stable/android_debug.apk"
+          test -s "$HOME/.local/share/godot/export_templates/4.8.stable/android_source.zip"
+
+      - name: Install pinned RevenueCat Android bridge
+        run: bash source/tools/install-revenuecat.sh
 
       - name: Run seeded calibration and geometry/CPU regression gates
         id: unit
@@ -122,8 +123,8 @@ jobs:
           set -euo pipefail
           export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           "$SDKMANAGER_PATH" --sdk_root="$ANDROID_SDK_ROOT" \
-            "platform-tools" "build-tools;35.0.1" "platforms;android-36" \
-              "ndk;28.1.13356709" "cmake;3.10.2.4988404" >qa-output/sdk-install.log 2>&1 || \
+            "platform-tools" "build-tools;36.1.0" "platforms;android-36" \
+              "ndk;29.0.14206865" "cmake;3.10.2.4988404" >qa-output/sdk-install.log 2>&1 || \
             { tail -80 qa-output/sdk-install.log; exit 1; }
           python3 - <<'PY'
           from pathlib import Path
@@ -142,7 +143,7 @@ jobs:
           keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" >/dev/null
-          for settings_file in "$HOME/.config/godot/editor_settings-4.7.tres" "$HOME/.config/godot/editor_settings-4.tres"; do
+          for settings_file in "$HOME/.config/godot/editor_settings-4.8.tres" "$HOME/.config/godot/editor_settings-4.tres"; do
             cat > "$settings_file" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
@@ -154,7 +155,7 @@ jobs:
           export/android/debug_keystore_pass = "android"
           EOF
           done
-          echo 'Install Android Gradle build template during export (Godot 4.7 CLI)'
+          echo 'Install Android Gradle build template during export (Godot 4.8 CLI)'
           export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
           export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
           export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
@@ -164,13 +165,13 @@ jobs:
             { echo "Godot Android Gradle template was not installed"; exit 1; }
           test -s qa-output/flowforge-qa-debug.apk
           ls -lh qa-output/flowforge-qa-debug.apk
-          "$ANDROID_SDK_ROOT/build-tools/35.0.1/aapt" dump badging \
+          "$ANDROID_SDK_ROOT/build-tools/36.1.0/aapt" dump badging \
             qa-output/flowforge-qa-debug.apk | tee qa-output/apk-manifest.txt
           grep -q "targetSdkVersion:'36'" qa-output/apk-manifest.txt || \
             { echo "APK was not built for required target SDK 36"; exit 1; }
-          "$ANDROID_SDK_ROOT/build-tools/35.0.1/apksigner" verify --verbose \
+          "$ANDROID_SDK_ROOT/build-tools/36.1.0/apksigner" verify --verbose \
             qa-output/flowforge-qa-debug.apk | tee qa-output/apk-signature.txt
-          "$ANDROID_SDK_ROOT/build-tools/35.0.1/zipalign" -c -P 16 -v 4 \
+          "$ANDROID_SDK_ROOT/build-tools/36.1.0/zipalign" -c -P 16 -v 4 \
             qa-output/flowforge-qa-debug.apk | tee qa-output/page-alignment.txt
           unzip -l qa-output/flowforge-qa-debug.apk | grep -E 'lib/x86_64/libgodot_android.so|lib/x86_64/libgodot.so' || \
             { echo 'No x86_64 native library in debug APK'; exit 1; }
@@ -193,12 +194,12 @@ jobs:
           "$GODOT_BIN" --headless --path source --export-debug Android \
             "$PWD/qa-output/flowforge-android-phone-debug.apk" 2>&1 | tee qa-output/phone-apk-export.log
           test -s qa-output/flowforge-android-phone-debug.apk
-          "$ANDROID_SDK_ROOT/build-tools/35.0.1/aapt" dump badging \
+          "$ANDROID_SDK_ROOT/build-tools/36.1.0/aapt" dump badging \
             qa-output/flowforge-android-phone-debug.apk | tee qa-output/phone-apk-manifest.txt
           grep -q "targetSdkVersion:'36'" qa-output/phone-apk-manifest.txt
-          "$ANDROID_SDK_ROOT/build-tools/35.0.1/apksigner" verify --verbose \
+          "$ANDROID_SDK_ROOT/build-tools/36.1.0/apksigner" verify --verbose \
             qa-output/flowforge-android-phone-debug.apk | tee qa-output/phone-apk-signature.txt
-          "$ANDROID_SDK_ROOT/build-tools/35.0.1/zipalign" -c -P 16 -v 4 \
+          "$ANDROID_SDK_ROOT/build-tools/36.1.0/zipalign" -c -P 16 -v 4 \
             qa-output/flowforge-android-phone-debug.apk | tee qa-output/phone-page-alignment.txt
           unzip -l qa-output/flowforge-android-phone-debug.apk | \
             grep -E 'lib/arm64-v8a/libgodot_android.so|lib/arm64-v8a/libgodot.so'

@@ -1,10 +1,13 @@
 name: Jelly Squeeze Android debug APK (public runner)
 
 on:
-  push:
-    paths:
-      - ".github/workflows/jellysqueeze-android-debug.yml"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Private game branch, tag, or commit SHA
+        type: string
+        required: true
+        default: main
 
 permissions:
   contents: write
@@ -18,7 +21,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Persie0/JellySqueeze
-          ref: f2f7e9cd522dc115f66322c19f23bf1f00976649
+          ref: ${{ inputs.ref }}
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: game
@@ -36,7 +39,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+          sdkmanager "platform-tools" "build-tools;36.1.0" "platforms;android-36"
           echo "ANDROID_HOME=$ANDROID_HOME"
           java -version
 
@@ -45,20 +48,21 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 -o godot.zip \
-            "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip"
-          echo "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4  godot.zip" | sha256sum -c -
+            "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip"
+          echo "df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893  godot.zip" | sha256sum -c -
           unzip -q godot.zip
-          chmod +x Godot_v4.7.2-stable_linux.x86_64
-          ./Godot_v4.7.2-stable_linux.x86_64 --headless --version
+          chmod +x Godot_v4.8-stable_linux.x86_64
+          ./Godot_v4.8-stable_linux.x86_64 --headless --version
 
           curl -fsSL --retry 3 -o export_templates.tpz \
-            "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
+            "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz"
+          echo "b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78  export_templates.tpz" | sha256sum -c -
           unzip -Z1 export_templates.tpz | grep -E '(android_debug\.apk|version\.txt)' | head -n 10
-          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.8.stable"
           unzip -p export_templates.tpz templates/android_debug.apk \
-            > "$HOME/.local/share/godot/export_templates/4.7.2.stable/android_debug.apk"
-          printf '4.7.2.stable\n' > "$HOME/.local/share/godot/export_templates/4.7.2.stable/version.txt"
-          test -s "$HOME/.local/share/godot/export_templates/4.7.2.stable/android_debug.apk"
+            > "$HOME/.local/share/godot/export_templates/4.8.stable/android_debug.apk"
+          printf '4.8.stable\n' > "$HOME/.local/share/godot/export_templates/4.8.stable/version.txt"
+          test -s "$HOME/.local/share/godot/export_templates/4.8.stable/android_debug.apk"
 
       - name: Configure editor and create ephemeral debug keystore
         shell: bash
@@ -91,7 +95,7 @@ jobs:
               print("ANDROID_EDITOR_SETTINGS_CONFIGURED")
               quit(0)
           EOF
-          timeout 90s ./Godot_v4.7.2-stable_linux.x86_64 \
+          timeout 90s ./Godot_v4.8-stable_linux.x86_64 \
             --headless --path game --editor --script res://ci_configure_android.gd \
             2>&1 | tee editor-setup.log
           grep -q "ANDROID_EDITOR_SETTINGS_CONFIGURED" editor-setup.log
@@ -99,7 +103,7 @@ jobs:
           git -C game diff -- project.godot
           echo "=== ETC2 PROJECT SETTING AFTER EDITOR SAVE ==="
           grep -n -C 3 'import_etc2_astc' game/project.godot
-          timeout 120s ./Godot_v4.7.2-stable_linux.x86_64 --headless \
+          timeout 120s ./Godot_v4.8-stable_linux.x86_64 --headless \
             --path game --editor --quit 2>&1 | tee editor-import.log
           ! grep -Ei "SCRIPT ERROR:|Parse Error:|ERROR:" editor-import.log
 
@@ -108,37 +112,53 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p game/build/android
-          timeout 300s ./Godot_v4.7.2-stable_linux.x86_64 \
+          timeout 300s ./Godot_v4.8-stable_linux.x86_64 \
             --headless --path game --export-debug Android \
             build/android/JellySqueeze-debug.apk 2>&1 | tee android-export.log
           test -s game/build/android/JellySqueeze-debug.apk
           unzip -t game/build/android/JellySqueeze-debug.apk | tail -n 2
           ls -lh game/build/android/JellySqueeze-debug.apk
           if grep -Ei "SCRIPT ERROR:|Parse Error:|ERROR:" android-export.log; then exit 1; fi
-          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify --verbose \
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose \
             game/build/android/JellySqueeze-debug.apk
 
-      - name: Audit bundled offline bank paths inside Android PCK
+      - name: Audit sparse Android PCK metadata and exact bank payloads
         shell: bash
         run: |
           set -euo pipefail
-          apk=game/build/android/JellySqueeze-debug.apk
-          packed="$(unzip -Z1 "$apk" | grep -E 'assets/.*[.]pck' | head -n 1)"
-          test -n "$packed"
-          unzip -p "$apk" "$packed" > packed.pck
-          for asset in bank_v1.bin bank_v1.index.json bank_v1.report.json; do
-            if ! grep -aFq "$asset" packed.pck; then
-              echo "::error::Missing verified offline bank asset from APK: $asset"
-              exit 1
-            fi
-          done
-          echo "G-04 certified offline bank data, index and report bundled in debug APK"
+          python3 - game/build/android/JellySqueeze-debug.apk game/content <<'PY'
+          import hashlib
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          names = ("bank_v1.bin", "bank_v1.index.json", "bank_v1.report.json")
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              entries = apk.namelist()
+              metadata_path = "assets/assets.sparsepck"
+              if entries.count(metadata_path) != 1:
+                  raise SystemExit("Missing or duplicate sparse pack metadata")
+              directory = apk.read(metadata_path)
+              if not directory.startswith(b"GDPC"):
+                  raise SystemExit("Invalid sparse PCK signature")
+              for name in names:
+                  resource = f"content/{name}"
+                  entry = f"assets/{resource}"
+                  if resource.encode() not in directory or entries.count(entry) != 1:
+                      raise SystemExit(f"Missing or duplicate certified bank asset: {resource}")
+                  expected = hashlib.sha256((Path(sys.argv[2]) / name).read_bytes()).hexdigest()
+                  actual = hashlib.sha256(apk.read(entry)).hexdigest()
+                  if expected != actual:
+                      raise SystemExit(f"Certified bank payload SHA-256 mismatch: {resource}")
+                  print(f"Verified bundled {resource}: {actual}")
+          print("G-04 certified offline bank data, index and report bundled byte-identically")
+          PY
 
       - name: Upload installable APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: JellySqueeze-Godot-4.7.2-Android-Debug-arm64
+          name: JellySqueeze-Godot-4.8-Android-Debug-arm64
           path: game/build/android/JellySqueeze-debug.apk
           compression-level: 0
           retention-days: 7
@@ -156,9 +176,9 @@ jobs:
         shell: bash
         env:
           BUILD_RESULT: ${{ job.status }}
-          GAME_SHA: f2f7e9cd522dc115f66322c19f23bf1f00976649
         run: |
           set -euo pipefail
+          GAME_SHA="$(git -C game rev-parse HEAD 2>/dev/null || echo unavailable)"
           mkdir -p status-repo/reports
           {
             echo "# Jelly Squeeze debug APK"
@@ -166,7 +186,7 @@ jobs:
             echo "Source commit: \`$GAME_SHA\`"
             echo "Build run: https://github.com/Persie0/Playground/actions/runs/${GITHUB_RUN_ID}"
             echo "Result before report: **$BUILD_RESULT**"
-            echo "Expected artifact name: \`JellySqueeze-Godot-4.7.2-Android-Debug-arm64\`"
+            echo "Expected artifact name: \`JellySqueeze-Godot-4.8-Android-Debug-arm64\`"
             echo
             if [ -s game/build/android/JellySqueeze-debug.apk ]; then
               echo "APK created: yes"
