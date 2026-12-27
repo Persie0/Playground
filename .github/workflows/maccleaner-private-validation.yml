@@ -1,0 +1,79 @@
+name: MacCleaner private validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/maccleaner-private-validation.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persie0/maccleaner
+          ref: d734d0dc8ded6c98e37f9e1cbaf3f3fa1ca97201
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+      - name: Native compile, fixture tests and bundle
+        shell: bash
+        run: |
+          set +e
+          (
+            set -euo pipefail
+            swift --version
+            swift test -j 4
+            bash scripts/build-app.sh
+            plutil -lint build/MacCleaner.app/Contents/Info.plist
+            codesign --verify --strict build/MacCleaner.app
+          ) > "$RUNNER_TEMP/maccleaner-private.log" 2>&1 &
+          build_pid=$!
+          while kill -0 "$build_pid" 2>/dev/null; do
+            sleep 30
+            if kill -0 "$build_pid" 2>/dev/null; then echo "Private macOS validation running."; fi
+          done
+          wait "$build_pid"
+          result=$?
+          cat > "$RUNNER_TEMP/cert.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEQzCCAqugAwIBAgIUDvdp24axHbCYcZX1Ap8tCRGYKJIwDQYJKoZIhvcNAQEL
+          BQAwMTEvMC0GA1UEAwwmTWFjQ2xlYW5lciB0ZW1wb3JhcnkgYnVpbGQgZGlhZ25v
+          c3RpY3MwHhcNMjYxMjI3MTYzNzMwWhcNMjYxMjMwMTYzNzMwWjAxMS8wLQYDVQQD
+          DCZNYWNDbGVhbmVyIHRlbXBvcmFyeSBidWlsZCBkaWFnbm9zdGljczCCAaIwDQYJ
+          KoZIhvcNAQEBBQADggGPADCCAYoCggGBAMlDaXrsC+PdVhBtWgQj7mJUgu1RmdeK
+          3h6qviEqDX+qZOy06hYKtfbi/uoCgbY8Lf5oGgf4BCxJWbWBy1tygQsGe+RbZdd4
+          CpcIe2JTr407ezSuxUfeeK4yEqnk86N3Vw1ZE9Q/89AdMCgqMLcqfyE5MbDe8MTT
+          3pUQGf+e54E6BVpBTRp9RYu6ewLt0bRKeBxPIoT16Zl44QygUZQh647NqZ/ch9qU
+          f8yTHe0Qnt8G1djI9t+ubSSfe1gURYm91AcN4eOsNJW+iVsR1XBaufUIWZ6lWujM
+          x6Vj6NUOJuwp69Pad66gOfZiIfF+Gv2pQ2VIwAJln3ZJOgIZQFWOYwgxTo4+z0gg
+          FpBmJkN+AumUa0GUlzisX4t45tjdDHrJvcalJXib3Rqp/YeVSBDDzDpo72KWvUj4
+          MfddmsIUW2IYWwT529pejpAbYbW1zXtBCu5m1f+/XuRAcRjIQnqhwOMxiRBU6agq
+          874RROE7IT5vmSuM2b2K2DPhyth4MioovQIDAQABo1MwUTAdBgNVHQ4EFgQU7X77
+          8GveZ06WG3TfWNJfo5MEoBUwHwYDVR0jBBgwFoAU7X778GveZ06WG3TfWNJfo5ME
+          oBUwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAUhqfNTSm6RWa
+          j3svAzUU/fL6sitSgXdb36z46YLFwN+fwtRcdSc2YmADmooamdpJGcl7TVZB4boD
+          Y2HSAOxD6SQa8YE0oVV3mHsSlTxDbKcABsjRXP10v6MAqwnIqEj6X20wQsPYhSA5
+          k9uh/ctWQOIaQfubzLAlUs2Lqil3p9bwOkIO7bbDxqZFYYEswKDocvylGH0PR2mK
+          ghChyPpSpmGPdOxmNDgTXn+8YR7wASDxdaVXI2hqWDEAUgVQMuwk9Ukh2bGw+6EC
+          61lPS8MWeb6rTWabX0UpoBR6k/PfObS6sN+ZYLEecvEXYBaHLWsDBbYOKO16Ji0q
+          vnbCJYfsXB97TbT5++Rh2HYGsqkyMJZ/W1KK8A+SeluQAC3y9Ah0JXhTsaNTV0hJ
+          iax8cQo0vcsc8Y8kPSQKdbwX44RJDNvJTcnuj2RExLroIvQFVMyiH76jWvXCUaoU
+          lyvNPoIVQyl/2tsr39yeQz06bu6OV0TKiGIwmiM6vPUDhOPYBDL6
+          -----END CERTIFICATE-----
+          CERT
+          openssl cms -encrypt -binary -aes-256-cbc -in "$RUNNER_TEMP/maccleaner-private.log" -out "$RUNNER_TEMP/maccleaner-build.enc" -outform DER "$RUNNER_TEMP/cert.pem" || exit 1
+          if [ "$result" -ne 0 ]; then
+            echo "::error::Private macOS build/test failed; encrypted diagnostics available."
+            exit "$result"
+          fi
+          echo "Native macOS compilation and fixture tests passed; ad-hoc app bundle verified."
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: maccleaner-encrypted-build-log
+          path: ${{ runner.temp }}/maccleaner-build.enc
+          retention-days: 1
+          if-no-files-found: ignore
