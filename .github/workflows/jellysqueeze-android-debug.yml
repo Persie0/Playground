@@ -39,7 +39,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+          sdkmanager "platform-tools" "build-tools;36.1.0" "platforms;android-36"
           echo "ANDROID_HOME=$ANDROID_HOME"
           java -version
 
@@ -119,24 +119,40 @@ jobs:
           unzip -t game/build/android/JellySqueeze-debug.apk | tail -n 2
           ls -lh game/build/android/JellySqueeze-debug.apk
           if grep -Ei "SCRIPT ERROR:|Parse Error:|ERROR:" android-export.log; then exit 1; fi
-          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify --verbose \
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose \
             game/build/android/JellySqueeze-debug.apk
 
-      - name: Audit bundled offline bank paths inside Android PCK
+      - name: Audit sparse Android PCK metadata and exact bank payloads
         shell: bash
         run: |
           set -euo pipefail
-          apk=game/build/android/JellySqueeze-debug.apk
-          packed="$(unzip -Z1 "$apk" | grep -E 'assets/.*[.]pck' | head -n 1)"
-          test -n "$packed"
-          unzip -p "$apk" "$packed" > packed.pck
-          for asset in bank_v1.bin bank_v1.index.json bank_v1.report.json; do
-            if ! grep -aFq "$asset" packed.pck; then
-              echo "::error::Missing verified offline bank asset from APK: $asset"
-              exit 1
-            fi
-          done
-          echo "G-04 certified offline bank data, index and report bundled in debug APK"
+          python3 - game/build/android/JellySqueeze-debug.apk game/content <<'PY'
+          import hashlib
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          names = ("bank_v1.bin", "bank_v1.index.json", "bank_v1.report.json")
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              entries = apk.namelist()
+              metadata_path = "assets/assets.sparsepck"
+              if entries.count(metadata_path) != 1:
+                  raise SystemExit("Missing or duplicate sparse pack metadata")
+              directory = apk.read(metadata_path)
+              if not directory.startswith(b"GDPC"):
+                  raise SystemExit("Invalid sparse PCK signature")
+              for name in names:
+                  resource = f"content/{name}"
+                  entry = f"assets/{resource}"
+                  if resource.encode() not in directory or entries.count(entry) != 1:
+                      raise SystemExit(f"Missing or duplicate certified bank asset: {resource}")
+                  expected = hashlib.sha256((Path(sys.argv[2]) / name).read_bytes()).hexdigest()
+                  actual = hashlib.sha256(apk.read(entry)).hexdigest()
+                  if expected != actual:
+                      raise SystemExit(f"Certified bank payload SHA-256 mismatch: {resource}")
+                  print(f"Verified bundled {resource}: {actual}")
+          print("G-04 certified offline bank data, index and report bundled byte-identically")
+          PY
 
       - name: Upload installable APK
         if: success()
@@ -160,9 +176,9 @@ jobs:
         shell: bash
         env:
           BUILD_RESULT: ${{ job.status }}
-          GAME_SHA: f2f7e9cd522dc115f66322c19f23bf1f00976649
         run: |
           set -euo pipefail
+          GAME_SHA="$(git -C game rev-parse HEAD 2>/dev/null || echo unavailable)"
           mkdir -p status-repo/reports
           {
             echo "# Jelly Squeeze debug APK"
