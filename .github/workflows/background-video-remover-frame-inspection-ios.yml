@@ -33,7 +33,15 @@ jobs:
             echo "STAGE_BUILD_FOR_TESTING"
             xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO build-for-testing
             echo "STAGE_TEST_WITHOUT_BUILDING"
-            xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO -only-testing:BackgroundVideoRemoverTests CODE_SIGNING_ALLOWED=NO test-without-building
+            xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO -only-testing:BackgroundVideoRemoverTests CODE_SIGNING_ALLOWED=NO test-without-building || full_status=$?
+            full_status=${full_status:-0}
+            echo "FULL_TEST_STATUS=$full_status"
+            echo "STAGE_FOCUSED_TESTS"
+            xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -destination "id=$device" -parallel-testing-enabled NO -only-testing:BackgroundVideoRemoverTests/VideoPipelineTests/testExportRealtimeSpeedUsesProcessedVideoSeconds -only-testing:BackgroundVideoRemoverTests/VideoPipelineTests/testProcessedFrameDurationRespectsTrim -only-testing:BackgroundVideoRemoverTests/VideoPipelineTests/testResultFrameZoomBounds CODE_SIGNING_ALLOWED=NO test-without-building || focused_status=$?
+            focused_status=${focused_status:-0}
+            echo "FOCUSED_TEST_STATUS=$focused_status"
+            if [ "$full_status" -ne 0 ]; then exit "$full_status"; fi
+            exit "$focused_status"
           ) > "$RUNNER_TEMP/private-build.log" 2>&1 &
           build_pid=$!
           while kill -0 "$build_pid" 2>/dev/null; do
@@ -44,28 +52,29 @@ jobs:
           result=$?
           cat > "$RUNNER_TEMP/cert.pem" <<'CERT'
           -----BEGIN CERTIFICATE-----
-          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
+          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
           -----END CERTIFICATE-----
           CERT
           openssl cms -encrypt -binary -aes-256-cbc -in "$RUNNER_TEMP/private-build.log" -out "$RUNNER_TEMP/background-video-remover-build.enc" -outform DER "$RUNNER_TEMP/cert.pem" || exit 1
