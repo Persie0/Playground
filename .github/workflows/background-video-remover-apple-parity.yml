@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/BackgroundVideoRemover
-          ref: a8b4e46ffd038069283818512cebf9d181bf8171
+          ref: f5910df934aa249279209c52130a337c9c039c63
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
       - name: Validate Apple targets (encrypted diagnostics)
@@ -32,7 +32,7 @@ jobs:
           logfile="$RUNNER_TEMP/private-apple-check.log"
           (
             set -euo pipefail
-            test "$(git rev-parse HEAD)" = "a8b4e46ffd038069283818512cebf9d181bf8171"
+            test "$(git rev-parse HEAD)" = "f5910df934aa249279209c52130a337c9c039c63"
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-version
             xcrun --sdk macosx --show-sdk-version
@@ -58,7 +58,7 @@ jobs:
               triple = (item["SupportedPlatform"], item.get("SupportedPlatformVariant", ""))
               archs = set(item["SupportedArchitectures"])
               archive = root / item["LibraryIdentifier"] / item["LibraryPath"]
-              subprocess.run(["xcrun", "lipo", "-verify_arch", *sorted(archs), str(archive)], check=True)
+              subprocess.run(["xcrun", "lipo", str(archive), "-verify_arch", *sorted(archs)], check=True)
               for architecture in archs:
                   symbols = subprocess.check_output(["xcrun", "nm", "-arch", architecture, "-gU", str(archive)], stderr=subprocess.DEVNULL, text=True)
                   assert any(line.strip().endswith(" T _rapid_transfer_argb") for line in symbols.splitlines()), architecture
@@ -94,7 +94,7 @@ jobs:
                 name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
                 executable="$app/Contents/MacOS/$name"
               fi
-              xcrun lipo -verify_arch arm64 x86_64 "$executable"
+              xcrun lipo "$executable" -verify_arch arm64 x86_64
             elif [[ "$CHECK_STAGE" == "ios-simulator" ]]; then
               echo STAGE_IOS_SIMULATOR
               device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(v["udid"] for runtime in sorted(d,reverse=True) if ".iOS-" in runtime for v in d[runtime] if v.get("isAvailable") and "iPhone" in v["name"]))')"
@@ -116,7 +116,7 @@ jobs:
               xcodebuild -project BackgroundVideoRemover.xcodeproj -scheme BackgroundVideoRemover -configuration Release -destination "generic/platform=iOS" -derivedDataPath "$RUNNER_TEMP/derived-device" CODE_SIGNING_ALLOWED=NO build
               app="$RUNNER_TEMP/derived-device/Build/Products/Release-iphoneos/BackgroundVideoRemover.app"
               name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
-              xcrun lipo -verify_arch arm64 "$app/$name"
+              xcrun lipo "$app/$name" -verify_arch arm64
             fi
           ) > "$logfile" 2>&1 &
           pid=$!
