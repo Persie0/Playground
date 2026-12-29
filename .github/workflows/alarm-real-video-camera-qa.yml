@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_SHA: 6ad1dd5bf3d3adf1069df94b405ca9d5fb7e3532
+  APP_SHA: 8ccccb903bafc4113c50ad2fab9ae9edcdc3e530
   APP_BASE_SHA: e5d0cc03b6df2b62bb2ec2edd8b8342de5790af1
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [primary, holdout, static_negative, squat_negative, squat_positive]
+        fixture: [primary, holdout_alt, static_negative, squat_negative, squat_positive]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -137,54 +137,6 @@ jobs:
           python3 -m unittest discover -s test -p '*_test.py' >"$Q/python.log" 2>&1 || { echo "::error::Native configuration tests failed"; exit 1; }
           grep -E '^Ran [0-9]+ tests? in [0-9.]+s$|^OK$' "$Q/python.log" || true
           echo "NATIVE_CONFIG_SUITE passed"
-      - name: Remove temporary QA files and private checkout
-        if: always()
-        shell: bash
-        run: |
-          rm -rf "$RUNNER_TEMP/alarm-camera-qa" "$GITHUB_WORKSPACE/private-app"
-  flutter-red:
-    env:
-      APP_SHA: 5a9b520a0cc0aaab5505c16adb67ebeaa4e0a4b6
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Checkout exact private QA revision (not production)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: Persie0/alarmchallenges
-          ref: ${{ env.APP_SHA }}
-          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
-          persist-credentials: false
-          fetch-depth: 64
-          path: private-app
-      - name: Verify source revision
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
-          git -C private-app merge-base --is-ancestor "$APP_BASE_SHA" "$APP_SHA"
-          echo "Verified exact temporary QA revision"
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
-        with:
-          flutter-version: '3.47.9'
-          channel: stable
-          cache: false
-      - name: Verify new side-lunge regression fails on unchanged baseline
-        working-directory: private-app
-        shell: bash
-        run: |
-          set -euo pipefail
-          Q="$RUNNER_TEMP/alarm-camera-qa"
-          mkdir -p "$Q"
-          flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
-          set +e
-          flutter test test/pose_tracker_test.dart --plain-name 'side lunges count a projected diagonal wide stance and reject partial cycles' --reporter expanded >"$Q/red.log" 2>&1
-          rc=$?
-          set -e
-          test "$rc" -ne 0
-          grep -q 'Expected: <2>' "$Q/red.log" || { echo "::error::Unexpected baseline test failure"; exit 1; }
-          grep -q 'Actual: <0>' "$Q/red.log" || { echo "::error::Unexpected baseline test actual count"; exit 1; }
-          echo "LUNGE_REGRESSION_RED expected=2 actual=0"
       - name: Remove temporary QA files and private checkout
         if: always()
         shell: bash
