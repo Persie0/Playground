@@ -1,21 +1,31 @@
-name: RepetitionLab diagonal-reach native replay QA (no upload)
+name: RepetitionLab leg-raise-extended-validation native replay QA (no upload)
 on:
   push:
     branches:
-      - ci/repetitionlab-diagonal-reach-20261229
+      - ci/repetitionlab-leg-raise-extended-validation-20261230
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: repetitionlab-diagonal-reach-20261229
+  group: repetitionlab-leg-raise-extended-validation-20261230
   cancel-in-progress: false
-
-env:
-  APP_SHA: 81c2586310220596610c23b0a723fa50171654ad
-  APP_BASE_SHA: 5d64c063903529773dcfb8afee29a6e2a7655ba5
 
 jobs:
   camera-qa:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: extended-baseline
+            app_sha: a1d86287bcf139e002345037589f843338341fbd
+            base_sha: 5d64c063903529773dcfb8afee29a6e2a7655ba5
+          - case: extended-candidate
+            app_sha: 1c5c4b9a673db1e4c54a3e0da93f4534c37be16c
+            base_sha: eb58a430a53fcfc2ad503118349849d25027e347
+    name: replay-${{ matrix.case }}
+    env:
+      APP_SHA: ${{ matrix.app_sha }}
+      APP_BASE_SHA: ${{ matrix.base_sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -112,3 +122,75 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/alarm-camera-qa" "$GITHUB_WORKSPACE/private-app"
+  clean-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/alarmchallenges
+          ref: eb58a430a53fcfc2ad503118349849d25027e347
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: false
+      - name: Run candidate tests and full Flutter regression suite
+        shell: bash
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/leg-raise-green"
+          mkdir -p "$Q"
+          test "$(git rev-parse HEAD)" = "eb58a430a53fcfc2ad503118349849d25027e347"
+          test -z "$(git status --porcelain)"
+          flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
+          set +e
+          flutter test --no-pub --reporter json >"$Q/test.log" 2>&1
+          rc=$?
+          set -e
+          python3 - "$Q/test.log" "$rc" <<'PY'
+          import json,sys
+          names={}
+          results={}
+          hidden=set()
+          for line in open(sys.argv[1],errors="replace"):
+              try: e=json.loads(line)
+              except ValueError: continue
+              if not isinstance(e,dict): continue
+              if e.get("type")=="testStart":
+                  t=e.get("test",{})
+                  names[t.get("id")]=t.get("name")
+              if e.get("type")=="testDone":
+                  results[e.get("testID")]=e.get("result")
+                  if e.get("hidden") or e.get("skipped"): hidden.add(e.get("testID"))
+          wanted={"bilateral leg raises require both visible straight legs at both endpoints",
+                  "leg raise tracking requires both hip-knee-ankle chains",
+                  "side-view leg raise readiness requires both visible chains"}
+          ids=[i for i,n in names.items() if n in wanted]
+          passed=sum(results.get(i)=="success" and i not in hidden for i in ids)
+          failures=sum(v in {"failure","error"} and i not in hidden for i,v in results.items())
+          all_passed=sum(v=="success" and i not in hidden for i,v in results.items())
+          print("LEG_RAISE_CANDIDATE_ASSERTIONS_PASSED="+str(passed))
+          print("FLUTTER_SUITE_PASS="+str(all_passed))
+          print("FLUTTER_SUITE_FAIL="+str(failures))
+          if len(ids)!=3 or passed!=3 or int(sys.argv[2])!=0 or failures:
+              print("::error::Synthetic green or full regression gate failed")
+              sys.exit(1)
+          print("Synthetic green gate established; full Flutter regression suite passed")
+          PY
+          python3 test/native_alarm_configuration_test.py >"$Q/config.log" 2>&1 || { echo "::error::Private configuration tests failed"; exit 1; }
+          python3 - "$Q/config.log" <<'PY'
+          import re,sys
+          txt=open(sys.argv[1]).read()
+          n=re.search(r"Ran (\d+) tests?",txt)
+          if not n or int(n.group(1))!=8 or "OK" not in txt:
+              sys.exit(1)
+          print("NATIVE_CONFIGURATION_PASS=8")
+          PY
+      - name: Remove private files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/leg-raise-green" "$GITHUB_WORKSPACE/private-app"
