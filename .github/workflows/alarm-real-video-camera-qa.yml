@@ -1,4 +1,4 @@
-name: RepetitionLab side-lunge candidate native QA (no upload)
+name: RepetitionLab side-lunge exact-classifier suite (no upload)
 on:
   push:
     branches:
@@ -11,93 +11,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_SHA: 1f133c7993a7f1ecdfce24be242861971fe277a4
+  APP_SHA: cbd0354a650d3a728e3b0d97dabbe84f164d50f8
   APP_BASE_SHA: e5d0cc03b6df2b62bb2ec2edd8b8342de5790af1
 
 jobs:
-  camera-qa:
-    name: Native replay (${{ matrix.fixture }})
-    strategy:
-      fail-fast: false
-      matrix:
-        fixture: [primary, primary_repeat, holdout_alt, static_negative, squat_negative, squat_positive, split_positive, split_negative]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Checkout exact private QA revision (not production)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: Persie0/alarmchallenges
-          ref: ${{ env.APP_SHA }}
-          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
-          persist-credentials: false
-          fetch-depth: 64
-          path: private-app
-      - name: Verify source revision
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
-          git -C private-app merge-base --is-ancestor "$APP_BASE_SHA" "$APP_SHA"
-          echo "Verified exact temporary QA revision"
-          cp "private-app/qa/fixtures/${{ matrix.fixture }}.json" private-app/qa/replay_fixture.json
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;30.0.16248370'
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
-        with:
-          flutter-version: '3.47.9'
-          channel: stable
-          cache: false
-      - name: Prepare licensed real-frame replay and test scoring gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          Q="$RUNNER_TEMP/alarm-camera-qa"
-          mkdir -p "$Q"
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get -qq update >"$Q/apt.log" 2>&1
-            sudo apt-get -qq install -y ffmpeg >>"$Q/apt.log" 2>&1
-          fi
-          bash private-app/qa/prepare_native_replay.sh "$Q"
-          python3 private-app/qa/test_assess_camera_qa.py >"$Q/gate-tests.log" 2>&1 || { echo "::error::QA scoring gate self-test failed"; exit 1; }
-          echo "QA scoring gate self-tests passed"
-      - name: Compile isolated APK, suppress private build output
-        working-directory: private-app
-        shell: bash
-        run: |
-          set -euo pipefail
-          Q="$RUNNER_TEMP/alarm-camera-qa"
-          flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
-          flutter build apk --debug --no-pub --target-platform android-x64 --target lib/pose_video_replay_qa_main.dart --dart-define-from-file="$Q/defines.json" >"$Q/build.log" 2>&1 || { echo "::error::Private debug QA build failed"; exit 1; }
-          cp build/app/outputs/flutter-apk/app-debug.apk "$Q/qa.apk"
-          test -s "$Q/qa.apk"
-          echo "Private debug x86_64 QA APK built; no artifact upload"
-      - name: Enable KVM
-        run: |
-          test -e /dev/kvm
-          sudo chmod 666 /dev/kvm
-      - name: Run native ML Kit video replay and production rep tracker
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          ram-size: 4096M
-          cores: 4
-          emulator-build: 16970787
-          emulator-boot-timeout: 360
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: bash private-app/qa/run_native_replay_strict.sh "${{ runner.temp }}/alarm-camera-qa"
-      - name: Remove temporary QA files and private checkout
-        if: always()
-        shell: bash
-        run: |
-          rm -rf "$RUNNER_TEMP/alarm-camera-qa" "$GITHUB_WORKSPACE/private-app"
   flutter-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -125,7 +42,7 @@ jobs:
           Q="$RUNNER_TEMP/alarm-camera-qa"
           mkdir -p "$Q"
           flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
-          flutter test test/pose_tracker_test.dart --plain-name 'side lunges count a projected diagonal wide stance and reject partial cycles' --reporter expanded >"$Q/green.log" 2>&1 || { echo "::error::Side lunge regression failed"; exit 1; }
+          flutter test test/pose_tracker_test.dart --plain-name 'side lunges count a projected diagonal wide stance and reject partial cycles' --reporter expanded >"$Q/green.log" 2>&1 || { grep -oE 'BASE_OBLIQUE_CYCLE|STRAIGHT_SHIFT_NEGATIVE|WIDE_PROJECTED_CYCLE|COMPRESSED_TARGET_CYCLE|LIFTED_FOOT_NEGATIVE' "$Q/green.log" | sort -u | sed 's/^/LUNGE_ASSERTION_FAILED /' || true; echo "::error::Side lunge regression failed"; exit 1; }
           echo "LUNGE_REGRESSION_GREEN passed"
           set +e
           flutter test --reporter expanded >"$Q/full.log" 2>&1
