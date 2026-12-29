@@ -1,0 +1,81 @@
+name: Screenshot Detector PR 10 compile-only verification
+on:
+  push:
+    branches: [ci/screendetector-pr10-20261229]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@v4
+        with:
+          repository: Persie0/screendetector
+          ref: 04f8f8091cbfc23f0b779652fbbe9d1549eb6b8f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN || github.token }}
+          persist-credentials: false
+          path: app
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - name: Install Android SDK and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --channel=3 --install 'platforms;android-37.0' 'ndk;30.0.16248370'
+          if [ -d "${ANDROID_HOME}/platforms/android-37.0" ] && [ ! -e "${ANDROID_HOME}/platforms/android-37" ]; then
+            ln -s android-37.0 "${ANDROID_HOME}/platforms/android-37"
+          fi
+      - name: Verify unit tests and analyzer (private source output suppressed)
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "04f8f8091cbfc23f0b779652fbbe9d1549eb6b8f"
+          check() {
+            local label="$1"; shift
+            if "$@" >"$RUNNER_TEMP/screen-private.log" 2>&1; then
+              echo "$label passed"
+            else
+              echo "::error::$label failed (private source output withheld)"
+              exit 1
+            fi
+          }
+          check 'Dependency resolution' flutter pub get
+          check 'Flutter analyzer' flutter analyze --no-pub --no-fatal-infos
+          check 'Flutter widget tests' flutter test --no-pub
+          check 'JVM snapshot assertions' bash tools/test_folder_snapshot.sh
+      - name: Compile debug APK (no publishing or public artifact)
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! flutter build apk --debug --no-pub >"$RUNNER_TEMP/screen-private-build.log" 2>&1; then
+            echo "::error::Debug APK compilation failed (private source output withheld)"
+            exit 1
+          fi
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          test -s "$apk"
+          unzip -tq "$apk" >/dev/null
+          analyzer="${ANDROID_HOME}/cmdline-tools/latest/bin/apkanalyzer"
+          "$analyzer" manifest permissions "$apk" >"$RUNNER_TEMP/screen-permissions.txt"
+          grep -q 'android.permission.DETECT_SCREEN_CAPTURE' "$RUNNER_TEMP/screen-permissions.txt"
+          grep -q 'android.permission.DETECT_SCREEN_RECORDING' "$RUNNER_TEMP/screen-permissions.txt"
+          if grep -Eq 'android.permission.(READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_USER_SELECTED|MANAGE_EXTERNAL_STORAGE)' "$RUNNER_TEMP/screen-permissions.txt"; then
+            echo "::error::Unexpected broad storage permission in merged APK manifest"
+            exit 1
+          fi
+          signer="$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          "$signer" verify "$apk" >/dev/null
+          echo "Debug APK compiled, ZIP/signature checked, screenshot/recording permissions present and broad storage permissions absent."
