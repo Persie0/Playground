@@ -11,11 +11,16 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_SHA: c67f5b9d2566fd63a95f7f6f71c03f8a74effa3a
+  APP_SHA: 468b7a57354447ba9b75d7293f4667f08f91523b
   APP_BASE_SHA: 934f24da829d22168d2c2ad4a0569d15ff91850c
 
 jobs:
   camera-qa:
+    name: Native replay (${{ matrix.fixture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [primary, holdout, static_negative, squat_negative, squat_positive]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -35,27 +40,103 @@ jobs:
           test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
           git -C private-app merge-base --is-ancestor "$APP_BASE_SHA" "$APP_SHA"
           echo "Verified exact temporary QA revision"
+          cp "private-app/qa/fixtures/${{ matrix.fixture }}.json" private-app/qa/replay_fixture.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;30.0.16248370'
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
         with:
           flutter-version: '3.47.9'
           channel: stable
           cache: false
-      - name: Verify new split regression fails on first candidate
-        working-directory: private-app
+      - name: Prepare licensed real-frame replay and test scoring gate
         shell: bash
         run: |
           set -euo pipefail
           Q="$RUNNER_TEMP/alarm-camera-qa"
           mkdir -p "$Q"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update >"$Q/apt.log" 2>&1
+            sudo apt-get -qq install -y ffmpeg >>"$Q/apt.log" 2>&1
+          fi
+          bash private-app/qa/prepare_native_replay.sh "$Q"
+          python3 private-app/qa/test_assess_camera_qa.py >"$Q/gate-tests.log" 2>&1 || { echo "::error::QA scoring gate self-test failed"; exit 1; }
+          echo "QA scoring gate self-tests passed"
+      - name: Compile isolated APK, suppress private build output
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/alarm-camera-qa"
           flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
+          flutter build apk --debug --no-pub --target-platform android-x64 --target lib/pose_video_replay_qa_main.dart --dart-define-from-file="$Q/defines.json" >"$Q/build.log" 2>&1 || { echo "::error::Private debug QA build failed"; exit 1; }
+          cp build/app/outputs/flutter-apk/app-debug.apk "$Q/qa.apk"
+          test -s "$Q/qa.apk"
+          echo "Private debug x86_64 QA APK built; no artifact upload"
+      - name: Enable KVM
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Run native ML Kit video replay and production rep tracker
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          cores: 4
+          emulator-build: 16970787
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash private-app/qa/run_native_replay_strict.sh "${{ runner.temp }}/alarm-camera-qa"
+      - name: Remove temporary QA files and private checkout
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/alarm-camera-qa" "$GITHUB_WORKSPACE/private-app"
+  flutter-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact private QA revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/alarmchallenges
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 64
+          path: private-app
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: false
+      - name: Run existing automated tests and split regression
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          Q="$RUNNER_TEMP/alarm-camera-qa"
+          mkdir -p "$Q"
+          flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
+          flutter test test/pose_tracker_test.dart --plain-name 'split squats count a long diagonal stance and reject incomplete cycles' --reporter expanded >"$Q/green.log" 2>&1 || { echo "::error::Split regression failed"; exit 1; }
+          echo "SPLIT_REGRESSION_GREEN passed"
           set +e
-          flutter test test/pose_tracker_test.dart --plain-name 'split squats count a long diagonal stance and reject incomplete cycles' --reporter expanded >"$Q/red.log" 2>&1
+          flutter test --reporter expanded >"$Q/full.log" 2>&1
           rc=$?
           set -e
-          test "$rc" -ne 0
-          grep -q 'Expected: <1>' "$Q/red.log" || { echo "::error::Unexpected baseline test failure"; exit 1; }
-          grep -q 'Actual: <0>' "$Q/red.log" || { echo "::error::Unexpected baseline test actual count"; exit 1; }
-          echo "SPLIT_PROJECTION_REGRESSION_RED expected=1 actual=0"
+          python3 -c 'import re,sys; lines=open(sys.argv[1]).read().splitlines(); matches=[re.search(r"\+(\d+)(?:\s+-(\d+))?[: ]",l) for l in lines]; matches=[m for m in matches if m]; print("FLUTTER_SUITE counts="+str(matches[-1].groups()) if matches else "FLUTTER_SUITE count unavailable")' "$Q/full.log"
+          if [[ "$rc" != "0" ]]; then echo "::error::Private Flutter suite failed"; exit "$rc"; fi
+          echo "FLUTTER_SUITE passed"
+          python3 -m unittest discover -s test -p '*_test.py' >"$Q/python.log" 2>&1 || { echo "::error::Native configuration tests failed"; exit 1; }
+          grep -E '^Ran [0-9]+ tests? in [0-9.]+s$|^OK$' "$Q/python.log" || true
+          echo "NATIVE_CONFIG_SUITE passed"
       - name: Remove temporary QA files and private checkout
         if: always()
         shell: bash
