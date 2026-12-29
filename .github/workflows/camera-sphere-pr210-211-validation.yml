@@ -1,0 +1,97 @@
+name: Camera Sphere PR 210 and 211 validation
+on:
+  push:
+    branches: [ci/camera-sphere-pr210-211-20261229]
+    paths: ['.github/workflows/camera-sphere-pr210-211-validation.yml']
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: ac0a237a75b639c7f36f35ce148032d1ac778b6d
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: Persie0/PhotosphereCleanroom
+          ref: ${{ env.SOURCE_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: engine
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - name: Verify the exact candidate
+        run: test "$(git -C engine rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Alignment and replay regression tests
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          for label in align replay; do
+            log="$RUNNER_TEMP/$label.log"
+            set +e
+            if [ "$label" = align ]; then
+              cargo test --locked --lib alignment::tests >"$log" 2>&1
+            else
+              cargo test --locked --example replay_debug_archive >"$log" 2>&1
+            fi
+            rc=$?
+            set -e
+            grep -E '^test result:' "$log" || true
+            echo "$label exit=$rc"
+            if [ "$rc" -ne 0 ]; then
+              grep -Eo '^error\[E[0-9]+\]' "$log" | sort | uniq -c || true
+              exit "$rc"
+            fi
+          done
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: Persie0/PhotosphereCleanroom
+          ref: ${{ env.SOURCE_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: engine
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0"
+      - name: Install pinned NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "$ANDROID_HOME/ndk/30.0.16248370/source.properties" ]; then
+            sdkmanager --channel=3 "ndk;30.0.16248370"
+          fi
+          test -f "$ANDROID_HOME/ndk/30.0.16248370/source.properties"
+      - name: Verify pinned source
+        run: test "$(git -C engine rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Validate resources, JVM tests and APK build
+        working-directory: engine/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          for task in processDebugResources testDebugUnitTest lintDebug assembleDebug; do
+            log="$RUNNER_TEMP/$task.log"
+            if bash gradlew --no-daemon ":app:$task" >"$log" 2>&1; then
+              echo "$task passed"
+            else
+              echo "$task failed (private source output not published)"
+              grep -E '^BUILD FAILED' "$log" || true
+              exit 1
+            fi
+          done
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          unzip -tq app/build/outputs/apk/debug/app-debug.apk
+          echo "APK built and ZIP integrity verified; not published."
