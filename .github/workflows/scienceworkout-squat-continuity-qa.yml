@@ -1,8 +1,8 @@
-name: ScienceWorkout squat continuity verification (no upload)
+name: ScienceWorkout push animation verification (no upload)
 on:
   push:
     branches:
-      - ci/scienceworkout-squat-continuity-combined-20261230
+      - ci/scienceworkout-push-art-20261230
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      APP_SHA: ba45979b52ba228effd3a812964c30234f831f56
-      APP_BASE_SHA: 114dd355ab1299b9b20b561cd64ad517bb11d50a
+      APP_SHA: fbbd44423cc7bcdcb1584b426bb22d23af34b66d
+      APP_BASE_SHA: ba45979b52ba228effd3a812964c30234f831f56
     steps:
       - name: Checkout exact private QA revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -31,7 +31,14 @@ jobs:
           test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
           test "$(git -C private-app hash-object src/pose-counter.js)" = 4a3b6958409416198631997ab21c5a9442e324b5
           test "$(git -C private-app hash-object unit-tests/pose-counter.test.js)" = 5b97f40336114d9ce53867d6ebc9683df6600497
-          echo "Verified exact counter and regression blobs"
+          test "$(git -C private-app hash-object art/studio.js)" = 6800e90a1021c4fb832926f776f3af8ed55d3b04
+          test "$(git -C private-app hash-object public/angles/front/push.webp)" = 4c0f8fb0ff8b84251b54ca7a0090a4bd5e7099b2
+          test "$(git -C private-app hash-object public/angles/rear/push.webp)" = 04b1793f8f45e1d260274ea98428a843ec71f0d6
+          test "$(git -C private-app hash-object public/angles/side/push.webp)" = 8d22e806f73937c32bfe1ac19b2af671240f8590
+          test "$(git -C private-app hash-object public/moves/push-motion.webp)" = 4f46156349d03506c6b9773ac25c5629e768b7ac
+          test "$(git -C private-app hash-object public/moves/push.webp)" = c0e8b23c17d372bf6560e0c7413be8d2a25fcd68
+          test "$(git -C private-app hash-object unit-tests/art-push.test.js)" = e3bad8f03dc3e96389e01427cfdf55e8ee83f54f
+          echo "Verified exact candidate parent, seven changed blobs and inherited counter regressions"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -40,7 +47,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-squat-qa"
+          Q="$RUNNER_TEMP/scienceworkout-push-art-qa"
           mkdir -p "$Q"
           npm ci >"$Q/npm-ci.log" 2>&1 || { echo "::error::Private locked dependency installation failed"; exit 1; }
           test "$(node -p 'require("./node_modules/@mediapipe/tasks-vision/package.json").version')" = "1.5.0"
@@ -50,7 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-squat-qa"
+          Q="$RUNNER_TEMP/scienceworkout-push-art-qa"
           npm run test:pose >"$Q/pose.log" 2>&1 || { echo "::error::Pose counter unit test failure"; exit 1; }
           grep -E '^ℹ (tests|pass|fail|skipped) ' "$Q/pose.log" || true
           echo "POSE_UNIT_SUITE_PASSED"
@@ -59,7 +66,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-squat-qa"
+          Q="$RUNNER_TEMP/scienceworkout-push-art-qa"
           npm run build >"$Q/build.log" 2>&1 || { echo "::error::Private web build failed"; exit 1; }
           test -s dist/index.html
           test "$(sha256sum dist/pose/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
@@ -69,29 +76,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-squat-qa"
+          Q="$RUNNER_TEMP/scienceworkout-push-art-qa"
           npx playwright install --with-deps chromium >"$Q/browser-install.log" 2>&1 || { echo "::error::Playwright Chromium installation failed"; exit 1; }
           CHROMIUM="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           test -x "$CHROMIUM"
           echo "CHROMIUM=$CHROMIUM" >> "$GITHUB_ENV"
           echo "Locked Playwright Chromium executable verified"
-      - name: Verify combined squat animation WebGL vertex regression
+      - name: Verify both animation WebGL vertex regressions
         id: art
         continue-on-error: true
         working-directory: private-app
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-squat-qa"
-          node --test unit-tests/art-squat.test.js >"$Q/art.log" 2>&1 || { echo "::error::Squat animation regression blocked or failed"; exit 1; }
+          Q="$RUNNER_TEMP/scienceworkout-push-art-qa"
+          node --test --test-concurrency=1 unit-tests/art-squat.test.js unit-tests/art-push.test.js >"$Q/art.log" 2>&1 || { echo "::error::Animation regressions blocked or failed"; exit 1; }
           grep -E '^ℹ (tests|pass|fail) ' "$Q/art.log" || true
-          echo "SQUAT_ART_WEBGL_REGRESSION_PASSED"
+          echo "BOTH_ART_WEBGL_REGRESSIONS_PASSED"
       - name: Run complete browser suite (private results, aggregate only)
         working-directory: private-app
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-squat-qa"
+          Q="$RUNNER_TEMP/scienceworkout-push-art-qa"
           set +e
           PLAYWRIGHT_JSON_OUTPUT_NAME="$Q/browser.json" ./node_modules/.bin/playwright test --reporter=json >"$Q/browser-stdout.log" 2>"$Q/browser-stderr.log"
           rc=$?
@@ -104,12 +111,12 @@ jobs:
             const start=raw.indexOf('{\n'); const json=JSON.parse(start>=0?raw.slice(start):raw),s=json.stats
             if(!s||!['expected','unexpected','flaky','skipped'].every(k=>Number.isSafeInteger(s[k])&&s[k]>=0))throw Error('stats')
             console.log('BROWSER_SUITE_AGGREGATE '+JSON.stringify({passed:s.expected,failed:s.unexpected,flaky:s.flaky,skipped:s.skipped,exit:rc}))
-            if(rc!==0||s.unexpected!==0||s.flaky!==0||s.skipped!==0||s.expected===0)process.exitCode=1
+            if(rc!==0||s.unexpected!==0||s.flaky!==0||s.skipped!==0||s.expected!==49)process.exitCode=1
           }catch{console.log('::error::Browser suite did not produce validated aggregate results (exit '+rc+')');process.exitCode=1}
           JS
-      - name: Require combined animation regression
+      - name: Require both animation regressions
         if: always() && steps.art.outcome == 'failure'
         run: exit 1
       - name: Remove private source, logs and build
         if: always()
-        run: rm -rf "$RUNNER_TEMP/scienceworkout-squat-qa" "$GITHUB_WORKSPACE/private-app"
+        run: rm -rf "$RUNNER_TEMP/scienceworkout-push-art-qa" "$GITHUB_WORKSPACE/private-app"
