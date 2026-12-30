@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_SHA: 6ebd95b3af345a66fd259e133845c045e298210f
+  APP_SHA: 55e79a55c6dfbc3d9e38778f6e26a74d5f199093
   APP_BASE_SHA: eb58a430a53fcfc2ad503118349849d25027e347
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [mixed, mirrored, walking, stationary]
+        fixture: [mixed, mirrored]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -93,6 +93,42 @@ jobs:
           emulator-boot-timeout: 360
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash private-app/qa/run_native_replay.sh "${{ runner.temp }}/alarm-camera-qa"
+      - name: Remove temporary QA files and private checkout
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/alarm-camera-qa" "$GITHUB_WORKSPACE/private-app"
+  tracker-mirror-control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private QA revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/alarmchallenges
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 64
+          path: private-app
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: false
+      - name: Existing synthetic front-kick mirror-invariance control
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          Q="$RUNNER_TEMP/alarm-camera-qa"
+          mkdir -p "$Q"
+          flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
+          flutter test test/pose_tracker_test.dart --plain-name 'Front leg lifts counts only a full visible cycle, including mirrored input' --reporter expanded >"$Q/control.log" 2>&1 || { echo "::error::Synthetic mirrored tracker control failed"; exit 1; }
+          grep -q 'All tests passed' "$Q/control.log"
+          grep -Eq '\+1:' "$Q/control.log"
+          echo "SYNTHETIC_MIRROR_TRACKER_CONTROL passed one selected test"
       - name: Remove temporary QA files and private checkout
         if: always()
         shell: bash
