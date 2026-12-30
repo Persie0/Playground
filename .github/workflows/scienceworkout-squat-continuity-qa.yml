@@ -2,7 +2,7 @@ name: ScienceWorkout squat continuity verification (no upload)
 on:
   push:
     branches:
-      - ci/scienceworkout-squat-continuity-qa-20261230
+      - ci/scienceworkout-squat-continuity-qa-report-fix-20261230
   workflow_dispatch:
 permissions:
   contents: read
@@ -82,17 +82,17 @@ jobs:
           set -euo pipefail
           Q="$RUNNER_TEMP/scienceworkout-squat-qa"
           set +e
-          npm test -- --reporter=json >"$Q/browser.json" 2>"$Q/browser-stderr.log"
+          PLAYWRIGHT_JSON_OUTPUT_NAME="$Q/browser.json" ./node_modules/.bin/playwright test --reporter=json >"$Q/browser-stdout.log" 2>"$Q/browser-stderr.log"
           rc=$?
           set -e
-          node - "$Q/browser.json" "$rc" <<'JS'
+          node - "$Q/browser.json" "$rc" "$Q/browser-stdout.log" <<'JS'
           const fs=require('node:fs');const rc=Number(process.argv[3])
           try {
-            const json=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),s=json.stats
+            const reportPath=fs.existsSync(process.argv[2])?process.argv[2]:process.argv[4]\n            const raw=fs.readFileSync(reportPath,'utf8')\n            const start=raw.indexOf('{\n'); const json=JSON.parse(start>=0?raw.slice(start):raw),s=json.stats
             if(!s||!['expected','unexpected','flaky','skipped'].every(k=>Number.isSafeInteger(s[k])&&s[k]>=0))throw Error('stats')
             console.log('BROWSER_SUITE_AGGREGATE '+JSON.stringify({passed:s.expected,failed:s.unexpected,flaky:s.flaky,skipped:s.skipped,exit:rc}))
             if(rc!==0||s.unexpected!==0||s.flaky!==0||s.skipped!==0||s.expected===0)process.exitCode=1
-          }catch{console.log('::error::Browser suite did not produce validated aggregate results');process.exitCode=1}
+          }catch{console.log('::error::Browser suite did not produce validated aggregate results (exit '+rc+')');process.exitCode=1}
           JS
       - name: Remove private source, logs and build
         if: always()
