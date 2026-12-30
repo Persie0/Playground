@@ -1,0 +1,40 @@
+name: Native warmup Swift red-first (no upload)
+on:
+  push:
+    branches: [ci/native-warmup-swift-red-20261230]
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact private test-only source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 27dc87bc703e260fc5edb96aaff4d82905717754
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify only exact red test differs
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD^)" = 61da6fbe9247ccd260c5d0c2bf04f589722ce480
+          test "$(git -C private-app diff --name-only HEAD^ HEAD)" = swift/Tests/main.swift
+          test "$(git -C private-app hash-object swift/Tests/main.swift)" = 0fadee3e3c605282a3bed58254b7088820c04363
+          cd private-app
+          ulimit -c 0
+          status=0
+          ./swift/check.sh >"$RUNNER_TEMP/native-warmup-swift-red.log" 2>&1 || status=$?
+          if [ "$status" -ne 0 ] && grep -qF 'Warm-up must persist only the safe fallback drills, never the first strength pair' "$RUNNER_TEMP/native-warmup-swift-red.log"; then
+            echo "EXPECTED_SWIFT_WARMUP_RED_OBSERVED"
+          else
+            echo "SWIFT_WARMUP_RED_NOT_VERIFIED status=$status"
+            if grep -q 'error:' "$RUNNER_TEMP/native-warmup-swift-red.log"; then echo 'SWIFT_COMPILER_ERROR_PRESENT'; fi
+            exit 1
+          fi
+      - name: Remove private source and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/native-warmup-swift-red.log"
