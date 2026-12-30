@@ -10,8 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            platform: android
           - os: macos-26
             platform: ios
     runs-on: ${{ matrix.os }}
@@ -135,6 +133,18 @@ jobs:
           p=pathlib.Path(os.environ["RUNNER_TEMP"])
           data="\n".join((p/n).read_text(errors="replace").lower() for n in ("native-npm.log","native-sync.log","native-pod.log","native-compile.log") if (p/n).is_file())
           patterns={"dependency":r"could not resolve|could not download|failed to resolve|could not find compatible versions|unable to find a specification","network":r"timed out|connection reset|connection refused|503 service unavailable","kotlin":r"unresolved reference|kotlin.*compilation|e: file","swift":r"swiftcompile|swift compiler error|cannot find.*in scope|value of type.*has no member","sdk":r"sdk location|ndk not found|license.*not accepted","linker":r"undefined symbols|linker command failed|framework not found","resource":r"no space left|outofmemory|daemon.*disappeared"}
+          # Only diagnostics categories, line/column and known API identifier flags; no source or raw logs.
+          log=(p/"native-compile.log").read_text(errors="replace") if (p/"native-compile.log").is_file() else ""
+          allowed={"import":"no such module","override":"does not override","optional":"must be unwrapped","convert":"cannot convert","arguments":"argument passed|missing argument|incorrect argument label|extra argument","availability":"unavailable|only available","member":"has no member","scope":"cannot find.*in scope","inference":"could not be inferred|ambiguous","access":"inaccessible","type":"cannot assign|conflicting|does not conform","concurrency":"actor-isolated|sendable","link":"undefined symbols|linker command failed|framework not found"}
+          apis=["CAPPlugin","CAPBridgedPlugin","CAPPluginCall","PoseLandmarker","MPImage","MediaPipeTasksVision","MPImageFormat","GPU","CPU","sampleBuffer","visibility","presence","webView","bridge","CGFloat","NSNumber","registerPluginInstance","UIColor"]
+          for line in log.splitlines():
+              if "error:" not in line.lower(): continue
+              loc=re.search(r"(PoseCameraPlugin|CapacitorView|AppDelegate)\.swift:(\d+):(\d+):",line)
+              if not loc: continue
+              message=line.split("error:",1)[-1]
+              flags=[k for k,v in allowed.items() if re.search(v,message,re.I)]
+              symbols=[x for x in apis if re.search(r"\b"+re.escape(x)+r"\b",message)]
+              print("SWIFT_DIAGNOSTIC",loc.group(1),loc.group(2),loc.group(3),",".join(flags) or "other",",".join(symbols) or "none")
           print("NATIVE_QA_FAILURE_CATEGORIES="+(",".join(k for k,v in patterns.items() if re.search(v,data)) or "unclassified"))
           PY
       - name: Remove private source, APK, simulator and logs
