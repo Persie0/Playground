@@ -1,0 +1,73 @@
+name: Fake GPS PR36 isolated verification
+on:
+  push:
+    branches: [ci/fakegps-pr36-terms-20261230]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: Persie0/fake_gps_detector
+          ref: b6e3d91abd4f90624539f68935d147b43df30394
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          path: app
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C app rev-parse HEAD)" = 'b6e3d91abd4f90624539f68935d147b43df30394'
+          test "$(git -C app rev-parse HEAD^)" = '529a5bd4ad212630576b989d15719da7193b981a'
+          test "$(git -C app hash-object 'app/src/main/java/at/austriao/fake_gps_detector_app/MainActivity.kt')" = 'c1cfe14fbccd15691420eb73954b87143b3339fe'
+          test "$(git -C app hash-object 'app/src/main/java/at/austriao/fake_gps_detector_app/LegalLinks.kt')" = '0306b43ba7babaff37cece633264a09e5d5e0de1'
+          test "$(git -C app hash-object 'app/src/test/java/at/austriao/fake_gps_detector_app/LegalLinksTest.kt')" = '6dc804f76cb53ddc0e9e59c2627f809fbfa57b4a'
+          echo "Exact PR36 candidate verified"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android 37 SDK
+        run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null || sdkmanager --channel=3 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null
+      - name: Compile debug and run unit tests privately
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd app
+          chmod +x gradlew
+          log="$RUNNER_TEMP/fakegps-test.log"
+          if ! ./gradlew --no-daemon :app:testDebugUnitTest >"$log" 2>&1; then
+            echo "::error::Private Android unit build failed; no app or private logs uploaded"
+            python3 - "$log" <<'PY'
+          import sys
+          s=open(sys.argv[1],errors="replace").read().lower()
+          for word in ["could not resolve","sdk","compilation error","test failed","daemon","plugin"]:
+              if word in s: print("Failure category:",word)
+          PY
+            exit 1
+          fi
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          paths=glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")
+          assert paths,"missing test XML"
+          totals={k:0 for k in ("tests","failures","errors","skipped")}
+          legal=False
+          for p in paths:
+              r=ET.parse(p).getroot()
+              for k in totals: totals[k]+=int(r.get(k,0))
+              if r.get("name","").endswith("LegalLinksTest"): legal=int(r.get("tests"))==2 and int(r.get("failures",0))==0
+          assert legal and totals["failures"]==totals["errors"]==0 and totals["tests"]>2
+          print("ANDROID_UNIT_TEST_AGGREGATE",totals)
+          PY
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/app" "$RUNNER_TEMP/fakegps-test.log"
