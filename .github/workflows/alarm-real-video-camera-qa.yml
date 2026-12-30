@@ -1,4 +1,4 @@
-name: Squat alignment cue red test (no upload)
+name: Squat alignment cue full regression (no upload)
 on:
   push:
     branches:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_SHA: db657492d5b2ff8da5f0492dc240399b4d0ee899
+  APP_SHA: d85381768b61aa552a7f240aa4e6f9f1babea80e
   APP_BASE_SHA: beecb2ccbd24614876a69d5ad95783d338559849
 
 jobs:
@@ -40,7 +40,7 @@ jobs:
           flutter-version: '3.47.9'
           channel: stable
           cache: false
-      - name: Verify the new orientation cue test fails on unchanged production
+      - name: Run full Flutter and native configuration tests without private output
         working-directory: private-app
         shell: bash
         run: |
@@ -48,14 +48,14 @@ jobs:
           Q="$RUNNER_TEMP/alarm-squat-cue"
           mkdir -p "$Q"
           flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
-          set +e
-          flutter test test/squat_alignment_cue_test.dart --plain-name 'squat initial alignment advises facing camera after sustained narrow upright stance' --reporter expanded >"$Q/red.log" 2>&1
-          rc=$?
-          set -e
-          test "$rc" -ne 0
-          grep -q "Expected: 'Turn to face the camera'" "$Q/red.log" || { echo "::error::Unexpected baseline test failure"; exit 1; }
-          grep -q "Actual: 'Stand tall'" "$Q/red.log" || { echo "::error::Unexpected baseline test cue"; exit 1; }
-          echo "SQUAT_ALIGNMENT_CUE_RED expected=turn_to_face_camera actual=stand_tall"
+          flutter test test/squat_alignment_cue_test.dart --reporter expanded >"$Q/cue-tests.log" 2>&1 || { echo "::error::Squat alignment cue regression failed"; exit 1; }
+          python3 -c 'import re,sys; s=open(sys.argv[1]).read(); m=re.findall(r"\+(\d+): All tests passed!",s); assert m and int(m[-1])>=6; print("SQUAT_CUE_TESTS_PASSED="+m[-1])' "$Q/cue-tests.log"
+          flutter test --reporter expanded >"$Q/all-tests.log" 2>&1 || { echo "::error::Full Flutter regression failed"; exit 1; }
+          python3 -c 'import re,sys; s=open(sys.argv[1]).read(); m=re.findall(r"\+(\d+): All tests passed!",s); assert m; print("FULL_FLUTTER_TESTS_PASSED="+m[-1])' "$Q/all-tests.log"
+          python3 -m unittest discover -s test -p 'native_alarm_configuration_test.py' >"$Q/config-tests.log" 2>&1 || { echo "::error::Native configuration regression failed"; exit 1; }
+          grep -q 'Ran 8 tests' "$Q/config-tests.log"
+          grep -q '^OK$' "$Q/config-tests.log"
+          echo "NATIVE_CONFIGURATION_TESTS_PASSED=8"
       - name: Remove temporary QA files and private checkout
         if: always()
         shell: bash
