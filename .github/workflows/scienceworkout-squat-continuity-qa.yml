@@ -2,7 +2,7 @@ name: ScienceWorkout squat continuity verification (no upload)
 on:
   push:
     branches:
-      - ci/scienceworkout-squat-continuity-qa-report-fix-20261230
+      - ci/scienceworkout-squat-continuity-combined-20261230
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      APP_SHA: e818d99a7e468db66d8b7a2ae1d7c953bc3d1aba
-      APP_BASE_SHA: c48bf4b40c4c420e0f3285d5221160e0851679c6
+      APP_SHA: ba45979b52ba228effd3a812964c30234f831f56
+      APP_BASE_SHA: 114dd355ab1299b9b20b561cd64ad517bb11d50a
     steps:
       - name: Checkout exact private QA revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -75,6 +75,17 @@ jobs:
           test -x "$CHROMIUM"
           echo "CHROMIUM=$CHROMIUM" >> "$GITHUB_ENV"
           echo "Locked Playwright Chromium executable verified"
+      - name: Verify combined squat animation WebGL vertex regression
+        id: art
+        continue-on-error: true
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-squat-qa"
+          node --test unit-tests/art-squat.test.js >"$Q/art.log" 2>&1 || { echo "::error::Squat animation regression blocked or failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail) ' "$Q/art.log" || true
+          echo "SQUAT_ART_WEBGL_REGRESSION_PASSED"
       - name: Run complete browser suite (private results, aggregate only)
         working-directory: private-app
         shell: bash
@@ -96,6 +107,9 @@ jobs:
             if(rc!==0||s.unexpected!==0||s.flaky!==0||s.skipped!==0||s.expected===0)process.exitCode=1
           }catch{console.log('::error::Browser suite did not produce validated aggregate results (exit '+rc+')');process.exitCode=1}
           JS
+      - name: Require combined animation regression
+        if: always() && steps.art.outcome == 'failure'
+        run: exit 1
       - name: Remove private source, logs and build
         if: always()
         run: rm -rf "$RUNNER_TEMP/scienceworkout-squat-qa" "$GITHUB_WORKSPACE/private-app"
