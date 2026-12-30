@@ -1,0 +1,125 @@
+# Proposed public test-only orchestration. Contains no private application source or media.
+name: ScienceWorkout Android native pose route coverage QA (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-native-pose-coverage-20261230
+permissions:
+  contents: read
+concurrency:
+  group: scienceworkout-native-pose-coverage-20261230
+  cancel-in-progress: false
+env:
+  APP_BASE_SHA: 'b47800af7b2b59d2ca26c84806840ba480e09efb'
+  APP_SHA: '32da602b9bdd937eaf7f23c28f06b5ddfa56dc20'
+jobs:
+  native-replay:
+    name: ${{ matrix.suite }} real native replay
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [squat, push, bridge]
+    env:
+      QA_SUITE: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private QA revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 8
+          path: private-app
+      - name: Verify only QA harness changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          python3 - <<'PY'
+          import os,subprocess
+          expected={'android/app/src/androidTest/java/at/persie0/replab/NativePoseReplayTest.java','qa/native-pose/prepare_native_pose_fixture.py','qa/native-pose/run_native_pose_replay.sh','qa/native-pose/score_native_pose.mjs','qa/native-pose/extract_pinned_navy_visual.py'}
+          actual=set(subprocess.check_output(['git','-C','private-app','diff','--name-only',os.environ['APP_BASE_SHA'],os.environ['APP_SHA']],text=True).splitlines())
+          if actual!=expected:raise SystemExit('Private QA-only diff mismatch')
+          print('Verified exact private QA-only revision')
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK and pinned NDK
+        shell: bash
+        run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null || sdkmanager --channel=3 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null
+          sdkmanager 'ndk;30.0.16248370' >/dev/null
+      - name: Prepare exact private test APKs
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-native-pose-qa"
+          mkdir -p "$Q"
+          npm ci > "$Q/npm.log" 2>&1 || { echo 'Private npm setup failed'; exit 1; }
+          npm run mobile > "$Q/mobile.log" 2>&1 || { echo 'Private native web-assets sync failed'; exit 1; }
+          if ! (cd android && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest) > "$Q/build.log" 2>&1; then
+            python3 - "$Q/build.log" <<'PY'
+          import sys,re
+          data=open(sys.argv[1],errors='replace').read().lower()
+          labels={'dependency':r'could not resolve|could not find|could not download','java_compile':r'compiledebugandroidtestjavawithjavac|compilation failed|cannot find symbol','kotlin_compile':r'compiledebugkotlin|kotlin compilation','gradle':r'build failed with an exception','sdk_ndk':r'ndk.*not found|sdk location not found|license.*not accepted','oom':r'out of memory|no space left'}
+          print('QA_BUILD_FAILURE_CATEGORIES='+(','.join(k for k,v in labels.items() if re.search(v,data)) or 'unclassified'))
+          PY
+            exit 1
+          fi
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$Q/app.apk"
+          cp android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$Q/test.apk"
+          python3 - "$Q/app.apk" "$Q/test.apk" <<'PY'
+          import sys,zipfile,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as app, zipfile.ZipFile(sys.argv[2]) as test:
+            name='assets/public/pose/pose_landmarker_lite.task'
+            assert app.getinfo(name).compress_type==zipfile.ZIP_STORED
+            assert hashlib.sha256(app.read(name)).hexdigest()=='59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'
+            assert 'lib/x86_64/libmediapipe_tasks_vision_jni.so' in app.namelist()
+            assert any(n.startswith('classes') and n.endswith('.dex') for n in test.namelist())
+          print('Exact bundled pose model uncompressed and Android x86_64 JNI verified; private test APKs built')
+          PY
+      - name: Prepare pinned licensed silent input
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-native-pose-qa"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update > "$Q/apt.log" 2>&1
+            sudo apt-get -qq install -y ffmpeg >> "$Q/apt.log" 2>&1
+          fi
+          python3 -m pip install --no-cache-dir --target "$Q/python" Pillow==13.0.0 > "$Q/pillow.log" 2>&1 || { echo 'Pinned Pillow dependency unavailable'; exit 1; }
+          PYTHONPATH="$Q/python" python3 private-app/qa/native-pose/prepare_native_pose_fixture.py "$Q" "$QA_SUITE" > "$Q/prepare.log" 2>&1 || { echo 'Pinned silent/visual-only fixture unavailable or verification failed'; exit 1; }
+          echo 'Pinned licensed silent/visual-only source and native input frames verified'
+      - name: Enable KVM
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Exact production Android VIDEO JNI replay + JS counter
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          cores: 4
+          emulator-build: 16970787
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash private-app/qa/native-pose/run_native_pose_replay.sh "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/scienceworkout-native-pose-qa"
+      - name: Remove all private source and raw temporary files
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/scienceworkout-native-pose-qa" "$GITHUB_WORKSPACE/private-app"
