@@ -1,0 +1,84 @@
+name: ScienceWorkout native wake compile
+on:
+  push:
+    branches: [ci/scienceworkout-native-wake-20261230]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: android
+          - os: macos-latest
+            platform: ios
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 44bf1f09b7fe7847f3a70998a197df1b28bd191e
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          path: app
+          persist-credentials: false
+      - name: Verify native source exactly
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C app rev-parse HEAD)" = '44bf1f09b7fe7847f3a70998a197df1b28bd191e'
+          test "$(git -C app hash-object android/app/src/main/java/at/persie0/replab/WorkoutDisplayPlugin.java)" = 'a8ccb872de90228a0185e5b78bcae844bbf710ac'
+          test "$(git -C app hash-object ios/App/App/CapacitorView.swift)" = 'f7854a90f90f215dd5d4eb2f94d14d8175207c2f'
+          echo 'Native source verified'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Setup Java
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Android
+        if: matrix.platform == 'android'
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android 37 SDK
+        if: matrix.platform == 'android'
+        run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null || sdkmanager --channel=3 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null
+      - name: Build native web assets and sync requested platform
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          cd app
+          npm ci >"$RUNNER_TEMP/native-npm.log" 2>&1 || { echo "::error::Private npm install failed"; exit 1; }
+          npm run mobile -- "$PLATFORM" >"$RUNNER_TEMP/native-sync.log" 2>&1 || { echo "::error::Private native sync failed"; exit 1; }
+          echo "Native sync passed: $PLATFORM"
+      - name: Compile Android debug without upload
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd app/android
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:compileDebugJavaWithJavac >"$RUNNER_TEMP/native-compile.log" 2>&1 || { echo "::error::Android Java compile failed"; exit 1; }
+          echo 'ANDROID_DEBUG_JAVA_COMPILE_PASSED'
+      - name: Compile iOS simulator without signing or upload
+        if: matrix.platform == 'ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd app
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/replab-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/native-compile.log" 2>&1 || { echo "::error::Private iOS simulator build failed"; exit 1; }
+          echo 'IOS_SIMULATOR_BUILD_PASSED'
+      - name: Remove private source and logs
+        if: always()
+        shell: bash
+        run: rm -rf "$GITHUB_WORKSPACE/app" "$RUNNER_TEMP/native-npm.log" "$RUNNER_TEMP/native-sync.log" "$RUNNER_TEMP/native-compile.log" "$RUNNER_TEMP/replab-derived"
