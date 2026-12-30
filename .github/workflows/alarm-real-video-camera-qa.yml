@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_SHA: 7f85ebb0230d3eb10d3ae616f30b727a9edbbb39
+  APP_SHA: 34434f72225e961ecc479fcec648ad87c1534652
   APP_BASE_SHA: ef14102747d96bd659018e69481fa4c6501c1bce
 
 jobs:
@@ -67,7 +67,27 @@ jobs:
           set -euo pipefail
           Q="$RUNNER_TEMP/alarm-camera-qa"
           flutter pub get >"$Q/pub.log" 2>&1 || { echo "::error::Private Flutter dependency resolution failed"; exit 1; }
-          flutter build apk --debug --no-pub --target-platform android-x64 --target lib/pose_video_replay_qa_main.dart --dart-define-from-file="$Q/defines.json" >"$Q/build.log" 2>&1 || { echo "::error::Private debug QA build failed"; exit 1; }
+          if ! flutter build apk --debug --no-pub --target-platform android-x64 --target lib/pose_video_replay_qa_main.dart --dart-define-from-file="$Q/defines.json" >"$Q/build.log" 2>&1; then
+            # Fixed diagnostic categories only. Never print raw logs or paths.
+            python3 - "$Q/build.log" <<'PY'
+          import sys, re
+          data=open(sys.argv[1],errors="replace").read().lower()
+          labels={
+              "dependency_resolution":r"could not resolve|could not find|could not download|failed to resolve",
+              "network_timeout":r"connect timed out|read timed out|connection reset|connection refused|unknownhostexception|503 service unavailable",
+              "gradle_daemon":r"gradle build daemon disappeared|daemon has disappeared|could not create the java virtual machine",
+              "disk_space":r"no space left on device|not enough space",
+              "dart_compile":r"kernel_snapshot|target kernel_snapshot_program failed|dart compilation failed",
+              "android_sdk_ndk":r"ndk not configured|ndk.*not found|failed to install|sdk location not found|license.*not accepted",
+              "gradle_build":r"gradle task assembledebug failed|build failed with an exception",
+              "resource_oom":r"java.lang.outofmemoryerror|out of memory|process finished with non-zero exit value 137",
+          }
+          found=[k for k,v in labels.items() if re.search(v,data)]
+          print("QA_BUILD_FAILURE_CATEGORIES="+(",".join(found) or "unclassified"))
+          PY
+            echo "::error::Private debug QA build failed"
+            exit 1
+          fi
           cp build/app/outputs/flutter-apk/app-debug.apk "$Q/qa.apk"
           test -s "$Q/qa.apk"
           echo "Private debug x86_64 QA APK built; no artifact upload"
