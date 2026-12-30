@@ -1,8 +1,8 @@
-name: ScienceWorkout calf raise animation verification (no upload)
+name: ScienceWorkout live workout UI verification (no upload)
 on:
   push:
     branches:
-      - ci/scienceworkout-calf-art-20261230
+      - ci/scienceworkout-live-ui-20261230
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      APP_SHA: 7af5f8c09e90080c08c4d4559295c5fbe8a6eacd
-      APP_BASE_SHA: 9790f9bdc5ac91140f652bbbed49cdbf2c8ebe28
+      APP_SHA: 91e7d81e5985538acaba771a4d3b33f081dfc3d3
+      APP_BASE_SHA: 7af5f8c09e90080c08c4d4559295c5fbe8a6eacd
     steps:
       - name: Checkout exact private QA revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -44,7 +44,21 @@ jobs:
           test "$(git -C private-app hash-object unit-tests/art-dead.test.js)" = 16c24c0fcd4eb6c2878b3a58ce9e711c73cd77f0
           test "$(git -C private-app hash-object src/pose-counter.js)" = a4d32a2d104f77f6a06c70151367ea7d6d2f7e1e
           test "$(git -C private-app hash-object unit-tests/pose-counter.test.js)" = 3b33fdaedc1720bcfeba4fca2fc40f65c323d172
-          echo "Verified exact candidate parent, eight changed blobs, inherited tracker and previous mesh tests"
+          test "$(git -C private-app hash-object src/widgets.jsx)" = 0da9932cff4674e91e9713403d005298c852b016
+          test "$(git -C private-app hash-object src/session.jsx)" = 96ff1aee9c38637f9c75008d636f0d8a4927bd37
+          test "$(git -C private-app hash-object src/main.jsx)" = 1feaf0109b537db6de7cef540a8dfc32171a4414
+          test "$(git -C private-app hash-object src/phone.css)" = 43a41e28491cec9c39b39d50e17d8ce0366cce2e
+          test "$(git -C private-app hash-object src/workout-awake.js)" = 33bfdf0a73bf3d14e818a47acdba3ddd8b1911e8
+          test "$(git -C private-app hash-object src/platform.js)" = 3f2f9a606b329276dec440cf7b90b9dd4e1cbdc8
+          test "$(git -C private-app hash-object src/device.js)" = 831b8920fc79ccc708f9184affc38511f736d4ef
+          test "$(git -C private-app hash-object android/app/src/main/java/at/persie0/replab/MainActivity.java)" = 74a4df13ad507f202caa7ddcf7deebc7a95a7dfe
+          test "$(git -C private-app hash-object android/app/src/main/java/at/persie0/replab/WorkoutDisplayPlugin.java)" = a8ccb872de90228a0185e5b78bcae844bbf710ac
+          test "$(git -C private-app hash-object ios/App/App/CapacitorView.swift)" = f7854a90f90f215dd5d4eb2f94d14d8175207c2f
+          test "$(git -C private-app hash-object unit-tests/workout-awake.test.js)" = 36c78eb7914f8bd85952762d0cfb9e0f79c66a13
+          test "$(git -C private-app hash-object tests/live-workout.spec.js)" = 7aca12bf0ed874ead26d9b31563f0fef51d7e211
+          test "$(git -C private-app hash-object tests/app.spec.js)" = 8a967526a57da16133033ab9b6d5202979e23d86
+          test "$(git -C private-app hash-object tests/intro.spec.js)" = 1dd1f1c2a6a29a10c0ee7e504be7505060835867
+          echo "Verified exact candidate parent, fourteen changed blobs, inherited tracker and six mesh tests"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -53,7 +67,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-calf-art-qa"
+          Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
           mkdir -p "$Q"
           npm ci >"$Q/npm-ci.log" 2>&1 || { echo "::error::Private locked dependency installation failed"; exit 1; }
           test "$(node -p 'require("./node_modules/@mediapipe/tasks-vision/package.json").version')" = "1.5.0"
@@ -63,7 +77,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-calf-art-qa"
+          Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
           npm run test:pose >"$Q/pose.log" 2>&1 || { echo "::error::Pose counter unit test failure"; exit 1; }
           grep -E '^ℹ (tests|pass|fail|skipped) ' "$Q/pose.log" || true
           grep -qx "ℹ tests 14" "$Q/pose.log"
@@ -71,22 +85,39 @@ jobs:
           grep -qx "ℹ fail 0" "$Q/pose.log"
           grep -qx "ℹ skipped 0" "$Q/pose.log"
           echo "POSE_UNIT_SUITE_PASSED"
+      - name: Run workout screen ownership tests
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
+          node --test unit-tests/workout-awake.test.js >"$Q/awake.log" 2>&1 || { echo "::error::Workout display unit test failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$Q/awake.log" || true
+          grep -qx "ℹ tests 2" "$Q/awake.log"
+          grep -qx "ℹ pass 2" "$Q/awake.log"
+          grep -qx "ℹ fail 0" "$Q/awake.log"
+          echo "WORKOUT_DISPLAY_UNIT_SUITE_PASSED"
       - name: Build exact complete application privately
         working-directory: private-app
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-calf-art-qa"
+          Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
           npm run build >"$Q/build.log" 2>&1 || { echo "::error::Private web build failed"; exit 1; }
           test -s dist/index.html
           test "$(sha256sum dist/pose/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
           echo "WEB_BUILD_PASSED pinned local model verified"
+          npm run build -- --mode native >"$Q/native.log" 2>&1 || { echo "::error::Private native-mode web build failed"; exit 1; }
+          test -s dist-native/index.html
+          test "$(sha256sum dist-native/pose/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+          grep -l WorkoutDisplay dist-native/assets/*.js >/dev/null
+          echo "NATIVE_MODE_BUILD_PASSED pinned model and display integration verified"
       - name: Install pinned Playwright Chromium runtime
         working-directory: private-app
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-calf-art-qa"
+          Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
           npx playwright install --with-deps chromium >"$Q/browser-install.log" 2>&1 || { echo "::error::Playwright Chromium installation failed"; exit 1; }
           CHROMIUM="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           test -x "$CHROMIUM"
@@ -99,7 +130,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-calf-art-qa"
+          Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
           test "$(find unit-tests -maxdepth 1 -name 'art-*.test.js' | wc -l)" -eq 6
           node --test --test-concurrency=1 unit-tests/art-*.test.js >"$Q/art.log" 2>&1 || { echo "::error::Animation regressions blocked or failed"; exit 1; }
           grep -E '^ℹ (tests|pass|fail) ' "$Q/art.log" || true
@@ -112,7 +143,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Q="$RUNNER_TEMP/scienceworkout-calf-art-qa"
+          Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
           set +e
           PLAYWRIGHT_JSON_OUTPUT_NAME="$Q/browser.json" ./node_modules/.bin/playwright test --reporter=json >"$Q/browser-stdout.log" 2>"$Q/browser-stderr.log"
           rc=$?
@@ -125,7 +156,7 @@ jobs:
             const start=raw.indexOf('{\n'); const json=JSON.parse(start>=0?raw.slice(start):raw),s=json.stats
             if(!s||!['expected','unexpected','flaky','skipped'].every(k=>Number.isSafeInteger(s[k])&&s[k]>=0))throw Error('stats')
             console.log('BROWSER_SUITE_AGGREGATE '+JSON.stringify({passed:s.expected,failed:s.unexpected,flaky:s.flaky,skipped:s.skipped,exit:rc}))
-            if(rc!==0||s.unexpected!==0||s.flaky!==0||s.skipped!==0||s.expected!==49)process.exitCode=1
+            if(rc!==0||s.unexpected!==0||s.flaky!==0||s.skipped!==0||s.expected!==55)process.exitCode=1
           }catch{console.log('::error::Browser suite did not produce validated aggregate results (exit '+rc+')');process.exitCode=1}
           JS
       - name: Require all animation regressions
@@ -133,4 +164,4 @@ jobs:
         run: exit 1
       - name: Remove private source, logs and build
         if: always()
-        run: rm -rf "$RUNNER_TEMP/scienceworkout-calf-art-qa" "$GITHUB_WORKSPACE/private-app"
+        run: rm -rf "$RUNNER_TEMP/scienceworkout-live-ui-qa" "$GITHUB_WORKSPACE/private-app"
