@@ -1,0 +1,72 @@
+name: Native warmup Swift verification (no upload)
+on:
+  push:
+    branches: [ci/native-warmup-swift-corrected-20261230]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: d08363427ede0ca385b2c940fbd94293d33690f5
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify only exact Swift warmup source and tests
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD^)" = ab09fc5e549f670773474e87152fa19bda8d450a
+          test "$(git -C private-app diff --name-only HEAD^ HEAD | wc -l | tr -d ' ')" = 2
+          test "$(git -C private-app hash-object swift/RepLab/Session.swift)" = 1987f12336aa1529a7b0283686d8b374142f107f
+          test "$(git -C private-app hash-object swift/RepLab/Training.swift)" = c6fd41f73d67dab99c68367e925fad69de81084d
+          test "$(git -C private-app hash-object swift/RepLab/RepLabApp.swift)" = 44b19fc947b2b1d888cdfb4c99a0a240ed834394
+          test "$(git -C private-app hash-object swift/Tests/main.swift)" = 59c66f513685ddd4ec6710edff6464f06e2c555f
+      - name: Run exact Swift Foundation warmup and existing regression
+        run: |
+          set -euo pipefail
+          cd private-app
+          ulimit -c 0
+          ./swift/check.sh >"$RUNNER_TEMP/native-warmup-swift-check.log" 2>&1 || { echo "SWIFT_FOUNDATION_CHECK_FAILED"; exit 1; }
+          echo "SWIFT_FOUNDATION_CHECK_PASSED"
+      - name: Prepare XcodeGen and CocoaPods
+        run: |
+          set -euo pipefail
+          brew install xcodegen >"$RUNNER_TEMP/native-warmup-swift-brew.log" 2>&1 || { echo "XCODEGEN_INSTALL_FAILED"; exit 1; }
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/native-warmup-swift-gen.log" 2>&1 || { echo "XCODEGEN_FAILED"; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/native-warmup-swift-pods.log" 2>&1 || { echo "COCOAPODS_FAILED"; exit 1; }
+      - name: Compile unsigned iOS target
+        run: |
+          set -euo pipefail
+          cd private-app/swift
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/replab-native-warmup-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/native-warmup-swift-build.log" 2>&1 || { echo "SWIFT_UI_BUILD_FAILED"; exit 1; }
+          test -f "$RUNNER_TEMP/replab-native-warmup-derived/Build/Products/Debug-iphoneos/RepLab.app/resources/catalog.json"
+          echo "UNSIGNED_IOS_BUILD_PASSED"
+      - name: Emit only allowlisted diagnostic categories
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, os, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('check','build','pods','gen','brew'):
+              f=root/('native-warmup-swift-'+name+'.log')
+              if not f.exists(): continue
+              data=f.read_text(errors='replace')
+              flags={'compiler':'error:','precondition':'Precondition failed|Assertion failed','scope':'cannot find.*in scope','member':'has no member','type':'cannot convert|cannot assign|does not conform','argument':'incorrect argument label|extra argument|missing argument','visibility':'inaccessible due','dependency':'could not resolve|unable to find a specification|could not find compatible versions','network':'timeout|timed out|connection reset','linker':'undefined symbols|linker command failed|framework not found'}
+              print('SWIFT_QA_'+name+':'+(','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified'))
+              for line in data.splitlines():
+                  if 'error:' not in line.lower(): continue
+                  loc=re.search(r'(RepLabApp|Session|Training|main)\.swift:(\d+):(\d+):',line)
+                  if loc:
+                      msg=line.split('error:',1)[-1]
+                      print('SWIFT_LOCATION',loc.group(1),loc.group(2),loc.group(3),','.join(k for k,v in flags.items() if re.search(v,msg,re.I)) or 'other')
+          PY
+      - name: Remove private source, derived data and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/replab-native-warmup-derived" "$RUNNER_TEMP"/native-warmup-swift-*.log
