@@ -1,0 +1,59 @@
+name: FileRepair PR68 private-source Rust verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-pr68-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr68-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 51687235161cd106112c8589273a00564c047c94
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and toolchain
+        working-directory: source
+        run: |
+          test "$(git rev-parse HEAD)" = 51687235161cd106112c8589273a00564c047c94
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup run 1.100.1 rustc --version
+      - name: Verify actual scoped Rust regression and full suite
+        working-directory: source/rust_repair_bridge/rust
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+        shell: bash
+        run: |
+          set +e
+          rustup run 1.100.1 cargo test --locked hourly_avi_main_frame_interval_from_exact_stream_clock_and_index > "$RUNNER_TEMP/fr68-focused.log" 2>&1
+          frc=$?
+          rustup run 1.100.1 cargo test --locked --all-targets > "$RUNNER_TEMP/fr68-full.log" 2>&1
+          trc=$?
+          set -e
+          echo "Rust focused/full exit codes: $frc/$trc"
+          grep -E '^test result: (ok|FAILED)\.' "$RUNNER_TEMP/fr68-focused.log" "$RUNNER_TEMP/fr68-full.log" | sed -E 's#^.*:test result:#test result:#' || true
+          grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr68-focused.log" "$RUNNER_TEMP/fr68-full.log" | sed -E 's#^.*:error#error#' | sort -u || true
+          python3 - <<'PY'
+          import os, pathlib, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          focused=(root/'fr68-focused.log').read_text(errors='replace')
+          full=(root/'fr68-full.log').read_text(errors='replace')
+          assert re.search(r'test result: ok\. 1 passed; 0 failed',focused), 'Expected focused AVI frame interval regression'
+          rows=re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;',full)
+          sums=[sum(int(r[i]) for r in rows) for i in range(3)]
+          print('Rust total passed/failed/ignored:',*sums)
+          assert sums[0]>=640 and sums[1]==0, 'Expected full new Rust suite'
+          PY
+          test "$frc" = 0 && test "$trc" = 0
