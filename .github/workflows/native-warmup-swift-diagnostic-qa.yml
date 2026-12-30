@@ -1,0 +1,34 @@
+name: Native warmup Swift diagnostic (no upload)
+on:
+  push:
+    branches: [ci/native-warmup-swift-diagnostic-20261230]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact private diagnostic candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 3527124e791d7dd6eaebb0f3cc1ef1aca9252e3c
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify only exact test and allowlisted script changed
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD^)" = ab09fc5e549f670773474e87152fa19bda8d450a
+          test "$(git -C private-app diff --name-only HEAD^ HEAD | wc -l | tr -d ' ')" = 2
+          test "$(git -C private-app hash-object swift/Tests/main.swift)" = a071ee309ed0fbfa03ed000bb666088364b51a5c
+          test "$(git -C private-app hash-object qa/run-swift-diagnostic.sh)" = 9eaa8a81853ee4184144239543069ae7ac68b410
+      - name: Diagnose exact Foundation checks and report safe labels
+        run: |
+          cd private-app
+          bash qa/run-swift-diagnostic.sh
+      - name: Remove private source and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/swift-warmup-diagnostic"
