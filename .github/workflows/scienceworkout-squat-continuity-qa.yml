@@ -2,7 +2,7 @@ name: ScienceWorkout live workout UI verification (no upload)
 on:
   push:
     branches:
-      - ci/scienceworkout-live-ui-20261230
+      - ci/scienceworkout-live-ui-rebase-20261230
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      APP_SHA: 91e7d81e5985538acaba771a4d3b33f081dfc3d3
-      APP_BASE_SHA: 7af5f8c09e90080c08c4d4559295c5fbe8a6eacd
+      APP_SHA: 44bf1f09b7fe7847f3a70998a197df1b28bd191e
+      APP_BASE_SHA: 697355a86339939546944b57ec713effc35a6e30
     steps:
       - name: Checkout exact private QA revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -42,12 +42,12 @@ jobs:
           test "$(git -C private-app hash-object unit-tests/art-push.test.js)" = e3bad8f03dc3e96389e01427cfdf55e8ee83f54f
           test "$(git -C private-app hash-object unit-tests/art-prone.test.js)" = 4326af9499600b2f42e3f65c391e5fde4b267d71
           test "$(git -C private-app hash-object unit-tests/art-dead.test.js)" = 16c24c0fcd4eb6c2878b3a58ce9e711c73cd77f0
-          test "$(git -C private-app hash-object src/pose-counter.js)" = a4d32a2d104f77f6a06c70151367ea7d6d2f7e1e
-          test "$(git -C private-app hash-object unit-tests/pose-counter.test.js)" = 3b33fdaedc1720bcfeba4fca2fc40f65c323d172
+          test "$(git -C private-app hash-object src/pose-counter.js)" = fc863813438e611c170436e716aca00477a88648
+          test "$(git -C private-app hash-object unit-tests/pose-counter.test.js)" = 645877fd47f9344aae7b5e64e3d57f8d670ebdee
           test "$(git -C private-app hash-object src/widgets.jsx)" = 0da9932cff4674e91e9713403d005298c852b016
           test "$(git -C private-app hash-object src/session.jsx)" = 96ff1aee9c38637f9c75008d636f0d8a4927bd37
           test "$(git -C private-app hash-object src/main.jsx)" = 1feaf0109b537db6de7cef540a8dfc32171a4414
-          test "$(git -C private-app hash-object src/phone.css)" = 43a41e28491cec9c39b39d50e17d8ce0366cce2e
+          test "$(git -C private-app hash-object src/phone.css)" = 032721d98765ad590ced938d25349a7bcc4bb2df
           test "$(git -C private-app hash-object src/workout-awake.js)" = 33bfdf0a73bf3d14e818a47acdba3ddd8b1911e8
           test "$(git -C private-app hash-object src/platform.js)" = 3f2f9a606b329276dec440cf7b90b9dd4e1cbdc8
           test "$(git -C private-app hash-object src/device.js)" = 831b8920fc79ccc708f9184affc38511f736d4ef
@@ -55,7 +55,7 @@ jobs:
           test "$(git -C private-app hash-object android/app/src/main/java/at/persie0/replab/WorkoutDisplayPlugin.java)" = a8ccb872de90228a0185e5b78bcae844bbf710ac
           test "$(git -C private-app hash-object ios/App/App/CapacitorView.swift)" = f7854a90f90f215dd5d4eb2f94d14d8175207c2f
           test "$(git -C private-app hash-object unit-tests/workout-awake.test.js)" = 36c78eb7914f8bd85952762d0cfb9e0f79c66a13
-          test "$(git -C private-app hash-object tests/live-workout.spec.js)" = 7aca12bf0ed874ead26d9b31563f0fef51d7e211
+          test "$(git -C private-app hash-object tests/live-workout.spec.js)" = 74dbc69a06bcf212c2f1c8cf8d830d819351ca67
           test "$(git -C private-app hash-object tests/app.spec.js)" = 8a967526a57da16133033ab9b6d5202979e23d86
           test "$(git -C private-app hash-object tests/intro.spec.js)" = 1dd1f1c2a6a29a10c0ee7e504be7505060835867
           echo "Verified exact candidate parent, fourteen changed blobs, inherited tracker and six mesh tests"
@@ -80,8 +80,8 @@ jobs:
           Q="$RUNNER_TEMP/scienceworkout-live-ui-qa"
           npm run test:pose >"$Q/pose.log" 2>&1 || { echo "::error::Pose counter unit test failure"; exit 1; }
           grep -E '^ℹ (tests|pass|fail|skipped) ' "$Q/pose.log" || true
-          grep -qx "ℹ tests 14" "$Q/pose.log"
-          grep -qx "ℹ pass 14" "$Q/pose.log"
+          grep -qx "ℹ tests 18" "$Q/pose.log"
+          grep -qx "ℹ pass 18" "$Q/pose.log"
           grep -qx "ℹ fail 0" "$Q/pose.log"
           grep -qx "ℹ skipped 0" "$Q/pose.log"
           echo "POSE_UNIT_SUITE_PASSED"
@@ -156,6 +156,10 @@ jobs:
             const start=raw.indexOf('{\n'); const json=JSON.parse(start>=0?raw.slice(start):raw),s=json.stats
             if(!s||!['expected','unexpected','flaky','skipped'].every(k=>Number.isSafeInteger(s[k])&&s[k]>=0))throw Error('stats')
             console.log('BROWSER_SUITE_AGGREGATE '+JSON.stringify({passed:s.expected,failed:s.unexpected,flaky:s.flaky,skipped:s.skipped,exit:rc}))
+            const allowed=new Set(['adaptive.spec.js','app.spec.js','guide.spec.js','intro.spec.js','live-workout.spec.js','navigation.spec.js','paced.spec.js','personalize.spec.js','pose.spec.js','progression.spec.js','science.spec.js','week.spec.js'])
+            const ordinals=new Map()
+            function inspect(suite){for(const spec of suite.specs||[]){const name=(spec.file||suite.file||'').split('/').pop();if(!allowed.has(name))continue;const index=(ordinals.get(name)||0)+1;ordinals.set(name,index);if(spec.tests.some(t=>t.status==='unexpected'||t.status==='flaky'))console.log('BROWSER_FAILURE_INDEX '+name+'#'+index)}for(const child of suite.suites||[])inspect(child)}
+            for(const suite of json.suites||[])inspect(suite)
             if(rc!==0||s.unexpected!==0||s.flaky!==0||s.skipped!==0||s.expected!==55)process.exitCode=1
           }catch{console.log('::error::Browser suite did not produce validated aggregate results (exit '+rc+')');process.exitCode=1}
           JS
