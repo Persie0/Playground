@@ -11,11 +11,17 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_SHA: 520faee1957ce7c74065aecc2aab2e832e95057f
-  APP_BASE_SHA: 350137a06db6983e46f4d941448cd851265341fc
+  APP_SHA: 560c5f1be9557064b02b1b290e87ebf4706d5d89
+  APP_BASE_SHA: beecb2ccbd24614876a69d5ad95783d338559849
 
 jobs:
   camera-qa:
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [profile_primary, profile_alt, front]
+    env:
+      QA_FIXTURE: ${{ matrix.fixture }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -57,6 +63,8 @@ jobs:
             sudo apt-get -qq update >"$Q/apt.log" 2>&1
             sudo apt-get -qq install -y ffmpeg >>"$Q/apt.log" 2>&1
           fi
+          case "$QA_FIXTURE" in profile_primary|profile_alt|front) ;; *) exit 1 ;; esac
+          cp "private-app/qa/squat_cue_$QA_FIXTURE.json" private-app/qa/replay_fixture.json
           bash private-app/qa/prepare_native_replay.sh "$Q"
           python3 private-app/qa/test_assess_camera_qa.py >"$Q/gate-tests.log" 2>&1 || { echo "::error::QA scoring gate self-test failed"; exit 1; }
           echo "QA scoring gate self-tests passed"
