@@ -171,26 +171,29 @@ jobs:
         run: |
           set -euo pipefail
           method=testHammerPrefillRotationFinish
-          container="$(xcrun simctl get_app_container "$BRIDGE_SIM_UDID" at.persie0.replab data)"
           stop="$RUNNER_TEMP/hammer-persistence-stop"
           rm -f "$stop"
-          python3 - "$container" "$stop" >"$RUNNER_TEMP/hammer-persistence-observer.log" 2>&1 <<'PY' &
-          import sys,pathlib,os,json,plistlib,time
-          p=pathlib.Path(sys.argv[1])/'Library/Preferences/qa.bridge.ui.plist';stop=pathlib.Path(sys.argv[2])
-          seen=False;reads=0;deadline=time.monotonic()+360
+          python3 - "$BRIDGE_SIM_UDID" "$stop" >"$RUNNER_TEMP/hammer-persistence-observer.log" 2>&1 <<'PY' &
+          import sys,pathlib,os,json,plistlib,time,subprocess
+          udid=sys.argv[1];stop=pathlib.Path(sys.argv[2])
+          seen=False;reads=0;containers=set();deadline=time.monotonic()+360
           while not stop.exists() and time.monotonic()<deadline:
               try:
+                  container=subprocess.check_output(['xcrun','simctl','get_app_container',udid,'at.persie0.replab','data'],stderr=subprocess.DEVNULL,text=True,timeout=3).strip()
+                  containers.add(container)
+                  p=pathlib.Path(container)/'Library/Preferences/qa.bridge.ui.plist'
                   v=plistlib.loads(p.read_bytes());s=json.loads(v['native-v2']);rows=s['run']['log'];reads+=1
                   if len(rows)==3 and rows[0]['id']=='hammer' and rows[0]['weight']==17.5 and rows[1]['id']=='push' and rows[-1]['id']=='hammer' and rows[-1]['method']=='camera' and rows[-1]['reps']==3 and rows[-1]['weight']==22.5 and s['run']['unit']=='lb' and s['unit']=='kg':
                       seen=True
-              except (OSError,ValueError,TypeError,KeyError,plistlib.InvalidFileException):pass
-              time.sleep(0.1)
-          print('HOST_OBSERVED_EXACT_ROW_DURING_TEST',seen,'SUCCESSFUL_PREFERENCE_READS',reads)
+              except (OSError,ValueError,TypeError,KeyError,plistlib.InvalidFileException,subprocess.SubprocessError):pass
+              time.sleep(0.25)
+          print('HOST_OBSERVED_EXACT_ROW_DURING_TEST',seen,'SUCCESSFUL_PREFERENCE_READS',reads,'DISTINCT_CONTAINERS',len(containers))
           PY
           observer=$!
           status=0
           xcodebuild -workspace RepLab.xcworkspace -scheme QABridge -configuration Debug -destination "id=$BRIDGE_SIM_UDID" -derivedDataPath "$RUNNER_TEMP/bridge-ui-derived" -parallel-testing-enabled NO -only-testing:"QABridgeUITests/BridgeCameraUITests/$method" -resultBundlePath "$RUNNER_TEMP/$method.xcresult" CODE_SIGNING_ALLOWED=NO test-without-building >"$RUNNER_TEMP/$method.log" 2>&1 || status=$?
           touch "$stop";wait "$observer" || true
+          container="$(xcrun simctl get_app_container "$BRIDGE_SIM_UDID" at.persie0.replab data)"
           python3 - "$status" "$container" "$method" <<'PY'
           import sys,pathlib,os,re,plistlib,json
           log=pathlib.Path(os.environ['RUNNER_TEMP']+'/'+sys.argv[3]+'.log').read_text(errors='replace')
@@ -200,7 +203,7 @@ jobs:
               if m:print(m.group(1))
               n=re.search(r'BridgeCameraUITests\.swift:(\d+):.*(?:failed|error:)',line)
               if n:print('WEIGHTED_UI_ASSERTION_LINE',n.group(1))
-          m=re.search(r'(HOST_OBSERVED_EXACT_ROW_DURING_TEST (?:True|False) SUCCESSFUL_PREFERENCE_READS \d+)',observer)
+          m=re.search(r'(HOST_OBSERVED_EXACT_ROW_DURING_TEST (?:True|False) SUCCESSFUL_PREFERENCE_READS \d+ DISTINCT_CONTAINERS \d+)',observer)
           if m:print(m.group(1))
           p=pathlib.Path(sys.argv[2])/'Library/Preferences/qa.bridge.ui.plist'
           values=plistlib.loads(p.read_bytes());state=json.loads(values['native-v2']);rows=state['run']['log']
