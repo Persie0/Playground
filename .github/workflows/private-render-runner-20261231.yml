@@ -14,11 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: artbaseline
-            branch: qa/soma-art-regression-baseline-20261231
-            commit: eae2ba2eb358ac17878d5d73faf3db7682dee5ff
-            recipe: .github/workflows/soma-art-regression-baseline.yml
-            steps: 1,3,4,5
+          - id: wallfix
+            branch: qa/soma-wall-fix-20261231
+            commit: 767f7aefa2465fd1db7d18e6ad0c0ee9fbf01b69
+            recipe: .github/workflows/soma-wall-fix-qa.yml
+            steps: 1,3,4,5,6
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -42,7 +42,7 @@ jobs:
           fi
           AUTH="$(printf 'x-access-token:%s' "$REPO_TOKEN" | base64 -w0)"
           echo "::add-mask::$AUTH"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" clone --quiet --depth=2 --branch "$TARGET_BRANCH" https://github.com/Persie0/scienceworkout.git source > /dev/null 2>&1 || { echo 'Private checkout unavailable'; exit 1; }
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" clone --quiet --depth=7 --branch "$TARGET_BRANCH" https://github.com/Persie0/scienceworkout.git source > /dev/null 2>&1 || { echo 'Private checkout unavailable'; exit 1; }
           cd source
           test "$(git rev-parse HEAD)" = "$EXACT_SHA"
           test "$(git branch --show-current)" = "$TARGET_BRANCH"
@@ -78,6 +78,6 @@ jobs:
           fi
           # Fail closed for any unexpected changed path. Exact branch lease
           # prevents overwriting changes from another reviewer.
-          git diff --name-only "$EXACT_SHA" HEAD | python -c 'import sys,re,os; paths=sys.stdin.read().splitlines(); k=os.environ["JOB_KIND"]; allowed=lambda p: k=="artbaseline" and p.startswith("qa-soma-art-baseline/"); sys.exit(0 if paths and all(map(allowed,paths)) else 1)'
+          git diff --name-only "$EXACT_SHA" HEAD | python -c 'import sys,re,os; paths=sys.stdin.read().splitlines(); k=os.environ["JOB_KIND"]; allowed=lambda p: k=="wallfix" and (p.startswith("qa-soma-wall-candidate/") or bool(re.fullmatch(r"(?:old/public|resources)/(?:moves|angles/(?:front|side|rear))/wall(?:-motion)?\.webp",p))); sys.exit(0 if paths and all(map(allowed,paths)) else 1)'
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push --quiet --force-with-lease="refs/heads/$TARGET_BRANCH:$EXACT_SHA" origin "HEAD:refs/heads/$TARGET_BRANCH" >/dev/null 2>&1 || { echo 'Private exact-lease push rejected'; exit 1; }
           echo 'Private proof saved to approved branch; no public artifacts or private output.'
