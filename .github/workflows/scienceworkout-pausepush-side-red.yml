@@ -1,0 +1,90 @@
+name: ScienceWorkout paused push-up SIDE red Android UI contract (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-pausepush-side-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-pausepush-side-red.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 4a03bd7fe99729649c8a810a361cba27acb67893
+  APP_BASE_SHA: 104157ef1536ee9e9e500fb7454bb9706e6dc7c5
+  APP_TREE: ede7bfcb2bafddac985a8480dd3f12dcda263f9c
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          cd private-app
+          diff -u <(printf '%s\n' kotlin/app/src/test/java/at/persie0/replab/PausePushCameraUiTest.kt kotlin/app/src/test/java/at/persie0/replab/PoseCameraPolicyTest.kt) <(git diff --name-only HEAD^ HEAD)
+          git diff --quiet HEAD^ HEAD -- kotlin/app/src/main swift resources old
+          grep -Fq 'reviewedNewCameraRoutes: Set<PoseRouteKey> = setOf(PoseRouteKey("bridge","side"))' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prove expected missing-route failures before editing production
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests at.persie0.replab.PausePushCameraUiTest --tests at.persie0.replab.PoseCameraPolicyTest >"$RUNNER_TEMP/pose-parity-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys,pathlib,xml.etree.ElementTree as ET,re,os
+          files=list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          failed=set()
+          for f in files:
+              a=ET.parse(f).getroot()
+              cls=a.attrib.get('name','').split('.')[-1]
+              if cls not in {'PoseCameraPolicyTest','PausePushCameraUiTest'}: raise AssertionError('unexpected suite')
+              for k in totals: totals[k]+=int(a.attrib.get(k,0))
+              for t in a.findall('testcase'):
+                  err=t.find('failure')
+                  if err is not None:
+                      method=t.attrib.get('name','')
+                      if re.fullmatch(r'[A-Za-z0-9_]{1,120}',method):
+                          failed.add((cls,method))
+                          print('EXPECTED_RED_CANDIDATE',cls,method)
+                      for line in (err.text or '').splitlines():
+                          m=re.search(r'(?:PoseCameraPolicyTest|PausePushCameraUiTest)\.kt:(\d+)',line)
+                          if m:print('RED_SOURCE_LINE',m.group(1))
+          print('RED_AGGREGATE',totals,'gradle_exit',sys.argv[1])
+          data=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-parity-kotlin.log').read_text(errors='replace')
+          for line in data.splitlines():
+              if not line.startswith('e: '):continue
+              m=re.search(r'(PoseCameraPolicyTest|PausePushCameraUiTest)\.kt:(\d+):(\d+)',line)
+              if m:print('KOTLIN_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+          expected={
+              ('PoseCameraPolicyTest','productionAllowlistBridgeAndPausePushSideLeavesOriginalLiveAndOtherManualRoutesUnchanged'),
+              ('PausePushCameraUiTest','reviewedPausePushUsesSingleSideCameraWithReferenceCounterAnd56dpFinish'),
+              ('PausePushCameraUiTest','reviewedPausePushPermissionRotationRejectsOldCallbackAndDeniesSafely')}
+          assert totals=={'tests':6,'failures':3,'errors':0,'skipped':0} and int(sys.argv[1])!=0 and failed==expected
+          print('PAUSE_PUSH_SIDE_EXPECTED_RED_THREE_NO_ACTIVATION')
+          PY
+      - name: Remove private source, APK, screenshots and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-kotlin.log"
