@@ -1,0 +1,117 @@
+name: ScienceWorkout iOS MediaPipe simulator feasibility (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-pose-simulator-feasibility-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-pose-simulator-feasibility.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 16f834cde8ed1266a3cda2482c6f8442f510a136
+  APP_TREE: 1ce5736fe11ce354b95be6e0c2ffa1f847c38f91
+jobs:
+  inspect:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact private native source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 1
+      - name: Verify exact source and pinned model
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          grep -Fq "pod 'MediaPipeTasksVision', '0.10.35'" private-app/swift/Podfile
+          test "$(shasum -a 256 private-app/resources/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+          echo "HOST_ARCH $(uname -m)"
+          xcodebuild -version
+          xcrun simctl list devices available -j >"$RUNNER_TEMP/pose-sim-devices.json"
+          python3 - <<'PY'
+          import json, os
+          d=json.load(open(os.environ['RUNNER_TEMP']+'/pose-sim-devices.json'))
+          count=sum(1 for devices in d.get('devices',{}).values() for dev in devices if dev.get('isAvailable',True) and dev.get('name','').startswith('iPhone'))
+          print('AVAILABLE_IPHONE_SIMULATORS',count)
+          PY
+      - name: Resolve exact MediaPipeTasksVision pod
+        run: |
+          set -euo pipefail
+          brew install xcodegen >"$RUNNER_TEMP/pose-sim-brew.log" 2>&1 || { echo XCODEGEN_INSTALL_FAILED; exit 1; }
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/pose-sim-gen.log" 2>&1 || { echo XCODEGEN_GENERATE_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/pose-sim-pods.log" 2>&1 || { echo MEDIA_PIPE_POD_INSTALL_FAILED; exit 1; }
+          python3 - <<'PY'
+          import pathlib,re
+          data=pathlib.Path('Podfile.lock').read_text()
+          for line in data.splitlines():
+              m=re.match(r'  - (MediaPipeTasks(?:Vision|Common)) \(([^)]+)\)',line)
+              if m: print('RESOLVED_MEDIAPIPE_POD',m.group(1),m.group(2))
+          assert 'MediaPipeTasksVision (0.10.35)' in data
+          PY
+      - name: Inspect exact XCFramework platform and architectures
+        working-directory: private-app/swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,plistlib,platform,os,subprocess
+          root=pathlib.Path('Pods')
+          relevant=[]
+          for p in root.rglob('*.xcframework'):
+              if 'MediaPipe' not in p.name: continue
+              info=plistlib.loads((p/'Info.plist').read_bytes())
+              entries=info.get('AvailableLibraries',[])
+              supported=False
+              for lib in entries:
+                  plat=lib.get('SupportedPlatform','?'); variant=lib.get('SupportedPlatformVariant','device')
+                  arch=lib.get('SupportedArchitectures',[])
+                  print('XCFRAMEWORK_SLICE',p.name,plat,variant,','.join(arch))
+                  if plat=='ios' and variant=='simulator' and platform.machine() in arch:
+                      supported=True
+                      path=p/lib['LibraryIdentifier']/lib['LibraryPath']
+                      if path.is_dir() and path.name.endswith('.framework'):
+                          f=path/path.stem
+                      else: f=path
+                      if f.exists():
+                          out=subprocess.run(['lipo','-archs',str(f)],check=False,capture_output=True,text=True)
+                          print('SIMULATOR_BINARY_ARCHS',p.name,out.stdout.strip() if out.returncode==0 else 'lipo-unavailable')
+              relevant.append((p.name,supported))
+          print('RELEVANT_FRAMEWORK_COUNT',len(relevant))
+          print('NATIVE_HOST_SIMULATOR_SLICES_PRESENT',bool(relevant) and all(ok for _,ok in relevant))
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('SIM_SLICES_MATCH_HOST='+('yes' if relevant and all(ok for _,ok in relevant) else 'no')+'\n')
+          PY
+      - name: Test full unsigned simulator linkage when matching host slices exist
+        if: env.SIM_SLICES_MATCH_HOST == 'yes'
+        run: |
+          set -euo pipefail
+          cd private-app/swift
+          status=0
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath "$RUNNER_TEMP/pose-sim-build" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/pose-sim-build.log" 2>&1 || status=$?
+          if [ "$status" -ne 0 ]; then
+              echo VERIFIED_SIMULATOR_LINKAGE_FAILED
+              python3 - <<'PY'
+          import pathlib,os,re
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-sim-build.log').read_text(errors='replace')
+          flags={'missing-simulator-architecture':'building for.*simulator.*linking|built for.*ios|architecture.*not found|unable to find matching','framework-not-found':'framework not found','linker':'Undefined symbols|linker command failed','compiler':'error:'}
+          print('SIMULATOR_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in flags.items() if re.search(v,s,re.I)) or 'unclassified')
+          PY
+              exit 1
+          fi
+          test -d "$RUNNER_TEMP/pose-sim-build/Build/Products/Debug-iphonesimulator/RepLab.app"
+          echo VERIFIED_FULL_UNSIGNED_IOS_SIMULATOR_LINKAGE
+      - name: Record architecture blocker if native host slice missing
+        if: env.SIM_SLICES_MATCH_HOST != 'yes'
+        run: |
+          echo NO_MATCHING_MEDIAPIPE_SIMULATOR_SLICE_FOR_HOST
+          echo "No physical-device or runtime proof from this diagnostic."
+      - name: Remove private source, derived products and raw logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-sim-build" "$RUNNER_TEMP"/pose-sim-*.log "$RUNNER_TEMP/pose-sim-devices.json"
