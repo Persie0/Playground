@@ -1,0 +1,74 @@
+name: ScienceWorkout CDC Biceps source admission only visual-only fixture QA (no upload)
+on:
+  push:
+    branches: [ci/scienceworkout-native-biceps-cdc-source-admission-diagnostic-20261231]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scienceworkout-native-biceps-cdc-source-admission-diagnostic-20261231
+  cancel-in-progress: false
+env:
+  APP_BASE_SHA: '950205b34ff3560c0d355d29a23178ce84b03171'
+  APP_SHA: '7c6a76c92c342e2b3dc0944ff1a3ba97089ead0b'
+jobs:
+  replay:
+    name: ${{ matrix.suite }} CDC Biceps source admission only
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        suite: [cdcBicepsTwo]
+    env:
+      QA_SUITE: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 8
+          path: private-app
+      - name: Verify exact current production analyzer and unchanged selected reference sources and exact CDC Biceps source admission only visual fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "2aabb3550be40f7fd40ed7a3ca9a698fe5c5db48"
+          python3 - <<'PY'
+          import os,subprocess
+          expected=set(["qa/migrated-pose/extract_biceps_cdc.py","qa/migrated-pose/prepare_biceps_cdc_source.py","qa/migrated-pose/biceps-cdc-source-plan.json","qa/migrated-pose/prepare_biceps_cdc_native.py"])
+          actual=set(subprocess.check_output(['git','-C','private-app','diff','--name-only',os.environ['APP_BASE_SHA'],os.environ['APP_SHA']],text=True).splitlines())
+          assert expected==actual
+          pins={"qa/migrated-pose/extract_biceps_cdc.py":"98f635de84e7e777a30be6c05c66a2fb51549571","qa/migrated-pose/prepare_biceps_cdc_source.py":"a5a88c1af1941b480ea143759db8926ad3d3d92e","qa/migrated-pose/biceps-cdc-source-plan.json":"212f07c877689cf521db04e03de619b7a1b42d01","qa/migrated-pose/prepare_biceps_cdc_native.py":"a067a0fe2e95079aeb9e717509f8faf0a3dcd00f"}
+          pins.update({"kotlin/app/src/main/java/at/persie0/replab/Camera.kt":"cc1923ed62d014eda2af5bf4158d6afd873ebcde","kotlin/app/src/main/java/at/persie0/replab/Pose.kt":"955af2a1da546b6de1b49613d5d20d388751021a","kotlin/app/src/main/java/at/persie0/replab/PoseInferenceRetry.kt":"0638c01da429c363f99a1969b8672788ed718b2d","kotlin/app/src/main/java/at/persie0/replab/PoseReferenceSession.kt":"be8f6f927ec5beaa4140cd10528a13ac8b66b0dc","kotlin/app/src/main/java/at/persie0/replab/PoseUpperReference.kt":"b067a22ccd39f41899e21f31a87dbb067ba61f95","kotlin/app/src/main/java/at/persie0/replab/PoseCycle.kt":"94245f051dc5f1dfab472669c98ad2d986dbfedb","kotlin/app/src/main/java/at/persie0/replab/PoseGeometry.kt":"523c4ad72f444718935dfd222b21c131cd8e5269","kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt":"347aeeeb352cb18f67f907a5e18f21227b3db0fe","kotlin/app/src/main/java/at/persie0/replab/PoseProfiles.kt":"4e3f04a65cd225572497326a9682ffa45dfc1aa9","kotlin/app/src/main/java/at/persie0/replab/PoseLegacyReference.kt":"3cd89a40990a6e0c7f3d2c48f0d01f92552f406c","kotlin/app/src/main/java/at/persie0/replab/PoseLowerReference.kt":"14eb26c468115ed5836ca97069f98b0baf1e8bf0","kotlin/app/src/main/java/at/persie0/replab/PoseCoreReference.kt":"e36e8b7a2d914e7b4019bde348de14af5f7ae13d","resources/pose-profiles.json":"68c8f97e3b336b765eda0f35041b23547bd5aba0","resources/pose_landmarker_lite.task":"09576a930167d58ba3cd759a1521a1f7b159b0f2"})
+          for path,sha in pins.items():
+              assert subprocess.check_output(['git','-C','private-app','hash-object',path],text=True).strip()==sha
+          print('Exact unchanged reference session/upper classifier and CDC Biceps source admission only visual fixture')
+          PY
+      - name: Exact source admission only, sanitized stage markers
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-native-pose-qa"; mkdir -p "$Q"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update > "$Q/apt.log" 2>&1
+            sudo apt-get -qq install -y ffmpeg >> "$Q/apt.log" 2>&1
+          fi
+          echo CDC_BICEPS_SOURCE_ADMISSION_SINGLE_CHECK
+          if python3 private-app/qa/migrated-pose/prepare_biceps_cdc_native.py "$Q" cdcBicepsTwo > "$Q/prepare.log" 2>&1; then
+            grep -E '^BICEPS_FIXTURE_STAGE_PASSED (source-download|source-prepare)$|^BICEPS_CDC_EXACT_VISUAL_PTS_PINS_PASSED ' "$Q/prepare.log"
+          else
+            grep -E '^BICEPS_FIXTURE_STAGE_(FAILED|PASSED) ' "$Q/prepare.log" || echo CDC_BICEPS_SOURCE_ADMISSION_FAILED_UNCLASSIFIED
+            echo CDC_BICEPS_SOURCE_ADMISSION_BLOCKED_NO_REPEAT
+            exit 1
+          fi
+      - name: Remove all private source and raw temporary files
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/scienceworkout-native-pose-qa" "$GITHUB_WORKSPACE/private-app"
