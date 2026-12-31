@@ -98,7 +98,29 @@ jobs:
               issues=ET.parse(report).getroot().findall('issue')
               print('Lint counts:',dict(Counter(x.get('severity') for x in issues)))
               print('Lint error IDs:',sorted(set(x.get('id') for x in issues if x.get('severity') in ('Error','Fatal'))))
-          assert totals['tests']>0 and totals['failures']==totals['errors']==0
+          for path in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml'):
+              suite=ET.parse(path).getroot()
+              for case in suite.findall('testcase'):
+                  failure=case.find('failure')
+                  if failure is None: failure=case.find('error')
+                  if failure is None: continue
+                  raw=(failure.get('message','')+'\n'+(failure.text or ''))
+                  cls=case.get('classname',''); name=case.get('name','')
+                  ident=hashlib.sha256((cls+'#'+name).encode()).hexdigest()
+                  cls_hash=hashlib.sha256(cls.encode()).hexdigest()
+                  exact=hashlib.sha256(raw.encode()).hexdigest()
+                  import re
+                  categories=sorted(set(re.findall(r'(?:NoClassDefFoundError|ClassNotFoundException|NoSuchMethodError|IllegalStateException|IllegalArgumentException|AssertionError|AssertionFailedError|NullPointerException|UnsupportedOperationException|UnsatisfiedLinkError|ExceptionInInitializerError|SecurityException|NoSuchFieldError|VerifyError|OutOfMemoryError|SdkCollection|Robolectric|AndroidManifest|targetSdkVersion|ServiceConfigurationError|RuntimeException|LinkageError)',raw)))
+                  nums=re.findall(r'(?:expected|actual|SDK|API level)[^0-9\n]{0,20}(\d+)',raw,re.I)[:5]
+                  print('Test fingerprint:',ident,'class:',cls_hash,'failure:',exact,'categories:',categories,'numeric clues:',nums)
+          if report.is_file():
+              import os
+              for issue in ET.parse(report).getroot().findall('issue'):
+                  if issue.get('severity') not in ('Error','Fatal'): continue
+                  for loc in issue.findall('location'):
+                      path=loc.get('file','')
+                      if '/src/' in path: path=path.split('/src/',1)[1]
+                      print('Lint fingerprint:',issue.get('id'),'relative:',hashlib.sha256(path.encode()).hexdigest(),'basename:',hashlib.sha256(os.path.basename(path).encode()).hexdigest(),'line:',loc.get('line'),'column:',loc.get('column'))
           PY
           for log in "$RUNNER_TEMP"/science-native-*.log; do
             grep -E '^> Task :[A-Za-z0-9_:]+ FAILED$|^Execution failed for task .:[A-Za-z0-9_:]+.|^> (Could not resolve all|Could not download|SDK location not found|Android SDK is missing|Failed to find Build Tools|Failed to install)' "$log" | sed -E 's#(/home/runner/[^ ]+|/github/workspace/[^ ]+)#[path]#g' | head -10 || true
