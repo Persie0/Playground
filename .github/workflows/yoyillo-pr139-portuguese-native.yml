@@ -1,0 +1,90 @@
+name: Yoyillo PR139 private-source Flutter verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/yoyillo-pr139-portuguese-native.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yoyillo-pr139-portuguese-native
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/yoyilloall
+          ref: 71b6c5726f7f612889f7b38bc07875972db7368f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and content generation
+        working-directory: source
+        shell: bash
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = 71b6c5726f7f612889f7b38bc07875972db7368f
+          python -m unittest discover -s scripts > "$RUNNER_TEMP/yoy-python.log" 2>&1
+          python scripts/publish_native_translations.py > "$RUNNER_TEMP/yoy-generate.log" 2>&1
+          python scripts/publish_legacy_native_translations.py > "$RUNNER_TEMP/yoy-legacy-generate.log" 2>&1
+          python scripts/validate_legacy_native_translations.py > "$RUNNER_TEMP/yoy-validate.log" 2>&1
+          python scripts/publish_italian_native_translations.py > "$RUNNER_TEMP/yoy-italian-generate.log" 2>&1
+          python scripts/validate_native_translations.py --course portuguese > "$RUNNER_TEMP/yoy-portuguese-validate.log" 2>&1
+          python scripts/publish_portuguese_native_translations.py > "$RUNNER_TEMP/yoy-portuguese-generate.log" 2>&1
+          git diff --quiet
+          grep -E '^Ran [0-9]+ tests|^OK$' "$RUNNER_TEMP/yoy-python.log"
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Run actual app Flutter tests
+        working-directory: source/apps/yoyilloall
+        shell: bash
+        run: |
+          set +e
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/yoy-pub.log" 2>&1
+          prc=$?
+          if [ "$prc" != 0 ]; then
+            echo "Flutter dependency resolution exit = $prc"
+            exit "$prc"
+          fi
+          flutter analyze --no-pub > "$RUNNER_TEMP/yoy-analyze.log" 2>&1
+          arc=$?
+          echo "Flutter analyze exit: $arc"
+          if [ "$arc" != 0 ]; then
+            grep -E '([0-9]+ issues? found|No issues found)' "$RUNNER_TEMP/yoy-analyze.log" || true
+          fi
+          flutter test --machine test/portuguese_german_native_content_test.dart test/portuguese_german_native_selector_test.dart test/portuguese_native_startup_route_test.dart test/italian_german_native_content_test.dart test/italian_german_native_selector_test.dart test/italian_native_startup_route_test.dart test/french_german_native_content_test.dart test/french_german_native_selector_test.dart test/french_native_startup_route_test.dart test/spanish_german_native_content_test.dart test/spanish_german_native_selector_test.dart test/spanish_native_startup_route_test.dart test/apple_eula_startup_test.dart test/revenuecat_lifecycle_guard_test.dart test/services/settings_service_test.dart test/providers/completed_content_languages_test.dart test/course_integration_test.dart > "$RUNNER_TEMP/yoy-focused.jsonl" 2>&1
+          frc=$?
+          flutter test --machine > "$RUNNER_TEMP/yoy-full.jsonl" 2>&1
+          trc=$?
+          set -e
+          echo "Flutter focused/full exit codes: $frc/$trc"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('focused','full'):
+              events=[]
+              for line in (root/f'yoy-{name}.jsonl').read_text(errors='replace').splitlines():
+                  try:
+                      x=json.loads(line)
+                      if isinstance(x,dict):events.append(x)
+                      elif isinstance(x,list):events.extend(v for v in x if isinstance(v,dict))
+                  except (ValueError,TypeError): pass
+              result=[e for e in events if e.get('type')=='done']
+              tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+              counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
+              print(name, 'counts:', counts, 'completed:', bool(result), 'success:', result[-1].get('success') if result else False)
+              for e in events:
+                  if e.get('type')=='error':
+                      print('Error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
+              assert result and result[-1].get('success') and counts['success']>0 and (name!='full' or counts['success']>=371) and counts['failure']==counts['error']==0
+          PY
+          test "$arc" = 0 && test "$frc" = 0 && test "$trc" = 0
