@@ -1,0 +1,229 @@
+name: ScienceWorkout native legacy reference parity (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-native-legacy-parity-20261231
+    paths:
+      - .github/workflows/scienceworkout-native-legacy-parity-qa.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: a6306afcc557bb3895a8eebe36fa9e4cb43f40b3
+  APP_BASE_SHA: 4f1d0032c277700f8f7b35edcf6e60b608f94a73
+  APP_TREE: 083ac1001ba3b0ca13e1c7289c0e8000889e0051
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact candidate, unchanged archived code and no live camera changes
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 8
+          git diff --quiet HEAD^ HEAD -- old resources migration/export.mjs kotlin/app/src/main/java/at/persie0/replab/Camera.kt kotlin/app/src/main/java/at/persie0/replab/Pose.kt kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt kotlin/app/src/main/java/at/persie0/replab/Training.kt swift/RepLab/Camera.swift swift/RepLab/Pose.swift swift/RepLab/Session.swift swift/RepLab/Training.swift swift/RepLab/RepLabApp.swift
+          node migration/export.mjs | cmp - resources/catalog.json
+          node migration/export-pose-profiles.mjs | cmp - resources/pose-profiles.json
+          node migration/export-pose-golden.mjs | cmp - migration/pose-golden-v1.json
+          test "$(sha256sum resources/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+          echo EXACT_TREE_SOURCE_AND_RESOURCE_PARITY
+          node -e "const g=require('./migration/pose-golden-v1.json'); if(g.routeCases.length!==77) process.exit(1); console.log('AUTHORED_77_ROUTE_CASES')"
+      - name: Run independent authored fixture and registry checks
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          node --test migration/test-pose-profiles.mjs migration/test-pose-golden.mjs >"$RUNNER_TEMP/pose-parity-reference.log" 2>&1 || { echo "::error::Reference fixture/oracle check failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ pass 4" "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-reference.log"
+          echo SYNTHETIC_GOLDEN_AND_REFERENCE_REGISTRY_PASSED
+      - name: Run archived 107 pose regressions
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test old/unit-tests/pose*.test.js >"$RUNNER_TEMP/pose-parity-old.log" 2>&1 || { echo "::error::Archived pose regression failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ tests 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ pass 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-old.log"
+          echo ARCHIVED_107_POSE_REGRESSIONS_PASSED
+          (cd old && node --test unit-tests/warmups.test.js) >"$RUNNER_TEMP/pose-parity-warmups.log" 2>&1 || { echo "::error::Existing warmup regression failed"; exit 1; }
+          grep -qx "ℹ pass 2" "$RUNNER_TEMP/pose-parity-warmups.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-warmups.log"
+          echo EXISTING_WARMUP_REGRESSIONS_PASSED
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-reference.log" "$RUNNER_TEMP/pose-parity-old.log" "$RUNNER_TEMP/pose-parity-warmups.log"
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Native debug compile and all JVM/Robolectric tests (aggregate only)
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest >"$RUNNER_TEMP/pose-parity-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, xml.etree.ElementTree as ET, re, os
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          allow={'WarmupTest','LaunchTest','TrainingTest','PoseTest','WarmupReadyUiTest','PoseProfilesTest','PoseGoldenTest'}
+          counts={}
+          for f in pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              a=ET.parse(f).getroot()
+              for k in totals: totals[k]+=int(a.attrib.get(k,0))
+              cls=a.attrib.get('name','').split('.')[-1]
+              if cls in allow:
+                  counts[cls]=int(a.attrib.get('tests',0))
+                  print('KNOWN_TEST_CLASS',cls,[(k,a.attrib.get(k,'0')) for k in totals])
+                  for t in a.findall('testcase'):
+                      if t.find('failure') is not None or t.find('error') is not None:
+                          method=t.attrib.get('name','')
+                          if re.fullmatch(r'[A-Za-z0-9_]{1,120}',method): print('KNOWN_TEST_FAILURE',cls,method)
+          print('KOTLIN_NATIVE_TEST_AGGREGATE',totals,'gradle_exit',sys.argv[1])
+          data=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-parity-kotlin.log').read_text(errors='replace')
+          if int(sys.argv[1]):
+              patterns={'compile':'compilation error|compileDebugKotlin.*FAILED|unresolved reference','dependency':'could not resolve|could not download','network':'timed out|connection reset','sdk':'SDK location not found|license.*not accepted','test':'there were failing tests','resource':'no space left|daemon.*disappeared'}
+              print('NATIVE_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in patterns.items() if re.search(v,data,re.I)) or 'unclassified')
+              for line in data.splitlines():
+                  if not line.startswith('e: '):continue
+                  m=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseProfilesTest|PoseGoldenTest)\.kt:(\d+):(\d+)',line)
+                  if m:print('KOTLIN_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+              sys.exit(1)
+          if totals['tests']!=25 or totals['failures'] or totals['errors'] or totals['skipped'] or counts.get('PoseProfilesTest')!=2 or counts.get('PoseGoldenTest')!=3:sys.exit(1)
+          PY
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PY'
+          import json, pathlib, zipfile
+          root=pathlib.Path('../resources')
+          with zipfile.ZipFile('app/build/outputs/apk/debug/app-debug.apk') as z:
+              for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+                  assert z.read('assets/'+p)==(root/p).read_bytes()
+              assert 'assets/pose-golden-v1.json' not in z.namelist()
+              assets=list((root/'moves').rglob('*.webp'))+list((root/'angles').rglob('*.webp'))
+              assert assets
+              for f in assets: assert z.read('assets/'+f.relative_to(root).as_posix())==f.read_bytes()
+              print('ANDROID_CURRENT_ART_ASSETS',len(assets))
+          print('ANDROID_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          echo KOTLIN_NATIVE_DEBUG_AND_ALL_TESTS_PASSED
+      - name: Remove private source, APK, screenshots and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-kotlin.log"
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - name: Run Foundation baseline and shared native pose fixture parity
+        run: |
+          set -euo pipefail
+          cd private-app
+          ulimit -c 0
+          ./swift/check.sh >"$RUNNER_TEMP/pose-parity-swift-baseline.log" 2>&1 || { echo SWIFT_FOUNDATION_BASELINE_FAILED; exit 1; }
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/pose-parity-swift-golden.log" 2>&1 || { echo SWIFT_GOLDEN_FOUNDATION_FAILED; exit 1; }
+          echo SWIFT_FOUNDATION_BASELINE_AND_SHARED_GOLDEN_PASSED
+      - name: Prepare XcodeGen and CocoaPods
+        run: |
+          set -euo pipefail
+          brew install xcodegen >"$RUNNER_TEMP/pose-parity-swift-brew.log" 2>&1 || { echo XCODEGEN_INSTALL_FAILED; exit 1; }
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/pose-parity-swift-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/pose-parity-swift-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+      - name: Compile unsigned iOS target with packaged reference asset
+        run: |
+          set -euo pipefail
+          cd private-app/swift
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/replab-pose-parity-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/pose-parity-swift-build.log" 2>&1 || { echo SWIFT_UI_BUILD_FAILED; exit 1; }
+          python3 - <<'PY'
+          import json, pathlib, os
+          root=pathlib.Path('../resources')
+          packaged=pathlib.Path(os.environ['RUNNER_TEMP'])/'replab-pose-parity-derived/Build/Products/Debug-iphoneos/RepLab.app/resources'
+          for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+              assert (packaged/p).read_bytes()==(root/p).read_bytes()
+          assert not (packaged/'pose-golden-v1.json').exists()
+          assets=list((root/'moves').rglob('*.webp'))+list((root/'angles').rglob('*.webp'))
+          assert assets
+          for f in assets: assert (packaged/f.relative_to(root)).read_bytes()==f.read_bytes()
+          print('IOS_CURRENT_ART_ASSETS',len(assets))
+          print('IOS_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          echo UNSIGNED_IOS_BUILD_PASSED
+      - name: Emit only allowlisted diagnostic categories
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, os, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('baseline','golden','build','pods','gen','brew'):
+              f=root/('pose-parity-swift-'+name+'.log')
+              if not f.exists(): continue
+              data=f.read_text(errors='replace')
+              flags={'compiler':'error:','precondition':'Precondition failed|Assertion failed','scope':'cannot find.*in scope','member':'has no member','type':'cannot convert|cannot assign|does not conform|cannot infer','argument':'incorrect argument label|extra argument|missing argument','visibility':'inaccessible due','dependency':'could not resolve|unable to find a specification|could not find compatible versions','network':'timeout|timed out|connection reset','linker':'undefined symbols|linker command failed|framework not found'}
+              print('SWIFT_QA_'+name+':'+(','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified'))
+              for line in data.splitlines():
+                  if 'error:' not in line.lower(): continue
+                  loc=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|main)\.swift:(\d+):(\d+):',line)
+                  if loc:
+                      msg=line.split('error:',1)[-1]
+                      print('SWIFT_LOCATION',loc.group(1),loc.group(2),loc.group(3),','.join(k for k,v in flags.items() if re.search(v,msg,re.I)) or 'other')
+          PY
+      - name: Remove private source, derived data and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/replab-pose-parity-derived" "$RUNNER_TEMP"/pose-parity-swift-*.log
