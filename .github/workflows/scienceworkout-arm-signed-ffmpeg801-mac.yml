@@ -1,0 +1,78 @@
+name: ScienceWorkout source-only compatible signed FFmpeg 8.0.1 Mac decoder check (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-arm-signed-ffmpeg801-mac-20261231
+    paths:
+      - .github/workflows/scienceworkout-arm-signed-ffmpeg801-mac.yml
+permissions:
+  contents: read
+jobs:
+  source-only:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - name: Checkout exact existing approved source extraction
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 108d1c3fed007d769fb85ee6003792586614f516
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-qa
+          fetch-depth: 1
+      - name: Build exact official signed FFmpeg 8.0.1 source locally (no model)
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v gpg >/dev/null || brew install gnupg >"$RUNNER_TEMP/ff801-gpg-install.log" 2>&1
+          dir="$RUNNER_TEMP/ff801"; mkdir "$dir"; cd "$dir"
+          export GNUPGHOME="$dir/keyring"; mkdir "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+          # Official release verification fingerprint from https://ffmpeg.org/download.html#releases
+          for name in ffmpeg-8.0.1.tar.xz ffmpeg-8.0.1.tar.xz.asc; do
+            curl --fail --location --silent --show-error --retry 2 --proto '=https' --tlsv1.2 --max-time 120 "https://ffmpeg.org/releases/$name" -o "$name"
+          done
+          curl --fail --location --silent --show-error --retry 2 --proto '=https' --tlsv1.2 --max-time 60 https://ffmpeg.org/ffmpeg-devel.asc -o ffmpeg-devel.asc
+          gpg --batch --import ffmpeg-devel.asc >"$RUNNER_TEMP/ff801-gpg-import.log" 2>&1
+          fp="$(gpg --batch --with-colons --fingerprint FCF986EA15E6E293A5644F10B4322F04D67658D8 | awk -F: '$1=="fpr"{print $10;exit}')"
+          test "$fp" = FCF986EA15E6E293A5644F10B4322F04D67658D8
+          gpg --batch --status-fd 1 --verify ffmpeg-8.0.1.tar.xz.asc ffmpeg-8.0.1.tar.xz >"$RUNNER_TEMP/ff801-gpg-status.log" 2>"$RUNNER_TEMP/ff801-gpg-verify.log" || { echo OFFICIAL_FFMPEG_SIGNATURE_FAILED; exit 1; }
+          grep -Eq '^\[GNUPG:\] VALIDSIG FCF986EA15E6E293A5644F10B4322F04D67658D8 ' "$RUNNER_TEMP/ff801-gpg-status.log"
+          echo "OFFICIAL_FFMPEG_RELEASE_SIGNATURE_VERIFIED_TARBALL_SHA256 $(shasum -a 256 ffmpeg-8.0.1.tar.xz | awk '{print $1}')"
+          tar -xf ffmpeg-8.0.1.tar.xz; cd ffmpeg-8.0.1
+          ./configure --prefix="$dir/local" --disable-autodetect --disable-network --disable-everything --disable-doc --disable-debug --disable-asm --disable-avdevice --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avfilter --enable-swscale --enable-swresample --enable-zlib --enable-protocol=file,pipe --enable-demuxer=mov,image2 --enable-muxer=image2,rawvideo --enable-decoder=h264,png --enable-encoder=png,rawvideo --enable-parser=h264,png --enable-filter=select,crop,scale,format,null,buffer,buffersink,setpts,hflip,trim,fps >"$RUNNER_TEMP/ff801-configure.log" 2>&1 || { echo FFMPEG801_CONFIGURE_FAILED; exit 1; }
+          make -j"$(sysctl -n hw.logicalcpu)" >"$RUNNER_TEMP/ff801-build.log" 2>&1 || { echo FFMPEG801_BUILD_FAILED; exit 1; }
+          make install >"$RUNNER_TEMP/ff801-install.log" 2>&1 || { echo FFMPEG801_INSTALL_FAILED; exit 1; }
+          "$dir/local/bin/ffmpeg" -version >"$RUNNER_TEMP/ff801-version.log"
+          grep -q '^ffmpeg version 8.0.1' "$RUNNER_TEMP/ff801-version.log"
+          grep -Eq '^libswscale +9\. +1\.100 / +9\. +1\.100' "$RUNNER_TEMP/ff801-version.log"
+          grep -E '^ffmpeg version|^libswscale|^libavcodec' "$RUNNER_TEMP/ff801-version.log"
+          echo "$dir/local/bin" >>"$GITHUB_PATH"
+      - name: Exact unchanged RGB/PTS/source admission for all six existing clips
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-qa rev-parse HEAD)" = "108d1c3fed007d769fb85ee6003792586614f516"
+          for entry in "extract_hammer.py 229d7efcaa6615d083d4590f08008420fb494696" "extract_lateral.py 1c21cc99aba92d192497504adbeeb0fde181c3ca" "prepare_arm_source.py a5a88c1af1941b480ea143759db8926ad3d3d92e" "arm-source-plan.json 378506bd9ad609c2df7b3d43367c46e1396547e7" "prepare_arm_native.py 543b722006bfeac6fa867d4c77d6cd50a76a5cae"; do
+            read -r name sha <<<"$entry"
+            test "$(git -C private-qa hash-object qa/migrated-pose/$name)" = "$sha"
+          done
+          for suite in hammerBilateral lateralThree hammerAlternating hammerPartial frontRaiseControl lateralPartial; do
+            tmp="$RUNNER_TEMP/ff801-arm-$suite"
+            python3 private-qa/qa/migrated-pose/prepare_arm_native.py "$tmp" "$suite" >"$RUNNER_TEMP/ff801-arm-$suite.log" 2>&1 || {
+              python3 - "$suite" <<'PY'
+          import os,pathlib,re,sys
+          suite=sys.argv[1]
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/ff801-arm-'+suite+'.log').read_text(errors='replace')
+          flags={'rgb':'Pinned decoded RGB mismatch','pts':'Pinned PTS|timestamp|Native cadence|normalized PTS','source_hash':'Pinned source hash mismatch','tracks':'Expected sole video track','source_range':'CalledProcessError|Range|HTTP|ETag','decoder':'ffmpeg|ffprobe|generation failed','other':'Traceback'}
+          print('FFMPEG801_SOURCE_ADMISSION_FAILURE_CATEGORIES',suite,','.join(k for k,v in flags.items() if re.search(v,s,re.I)) or 'unknown')
+          PY
+              exit 1
+            }
+            grep '^ARM_SOURCE_EXACT_VISUAL_PTS_PINS_PASSED ' "$RUNNER_TEMP/ff801-arm-$suite.log"
+            rm -rf "$tmp"
+          done
+          echo SIGNED_FFMPEG801_MAC_EXACT_ALL6_ORIGINAL_RGB_PTS_PINS_PASSED_NO_MODEL
+      - name: Clean local-only
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-qa" "$RUNNER_TEMP/ff801" "$RUNNER_TEMP"/ff801-*
