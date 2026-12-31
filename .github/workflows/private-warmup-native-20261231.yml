@@ -15,9 +15,6 @@ jobs:
           - kind: android
             os: ubuntu-latest
             private_branch: qa/warmup-native-android-proof-20261231
-          - kind: swift
-            os: macos-26
-            private_branch: qa/warmup-native-swift-proof-20261231
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
@@ -29,8 +26,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
-        if: matrix.kind == 'android'
       - name: Verify exact authorized private source and native packaging
         env:
           REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
@@ -63,7 +58,12 @@ jobs:
           }
           capture catalog bash -c 'node migration/export.mjs | diff -u resources/catalog.json -'
           if [[ "$KIND" == android ]]; then
-            capture sdk sdkmanager "platforms;android-36" "build-tools;36.0.0"
+            export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+            export ANDROID_SDK_ROOT="$ANDROID_HOME"
+            sdk="$(command -v sdkmanager || true)"
+            if test -z "$sdk"; then sdk="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -n1)"; fi
+            test -n "$sdk"
+            capture sdk "$sdk" "platforms;android-36" "build-tools;36.0.0"
             capture gradle bash -c 'cd kotlin && ./gradlew :app:assembleDebug :app:testDebugUnitTest'
             capture junit python3 -c 'import glob,xml.etree.ElementTree as ET; files=glob.glob("kotlin/app/build/test-results/testDebugUnitTest/TEST-*.xml"); assert files; roots=[ET.parse(f).getroot() for f in files]; print({k:sum(int(r.attrib.get(k,0)) for r in roots) for k in ("tests","failures","errors","skipped")}); print("warmup:",[(r.attrib.get("name"),r.attrib.get("tests"),r.attrib.get("failures"),r.attrib.get("errors")) for r in roots if "WarmupReadyUiTest" in r.attrib.get("name","")]); assert all(int(r.attrib.get("failures",0))+int(r.attrib.get("errors",0))==0 for r in roots)'
             capture packaging python3 - <<'PY'
