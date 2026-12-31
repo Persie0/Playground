@@ -1,0 +1,193 @@
+name: ScienceWorkout exact counted iOS legacy rotation and current Stitch native gate (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-legacy-rotation-android-final-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-legacy-rotation-android-final.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: ae98ebc08f51a45c95aa3766972829776ab9978a
+  APP_BASE_SHA: c2494d34958de59b9eac0d207a54d30ea090f4f2
+  APP_TREE: dbcb212aef35f6885b260f1a2337f9539e9e509e
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prefetch exact public Robolectric SDK with cache bust and verified bounded byte ranges
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,os,pathlib,re,subprocess,tempfile
+          version='15-robolectric-13954326-i7'
+          root='org/robolectric/android-all-instrumented/'+version
+          name='android-all-instrumented-'+version
+          pin='d684f4e55d30465793a4a9e783f50266097b84df'
+          length=200643142
+          dst=pathlib.Path.home()/'.m2/repository'/root
+          dst.mkdir(parents=True,exist_ok=True)
+          nonce=os.environ.get('GITHUB_RUN_ID','run')+'-'+os.environ.get('GITHUB_RUN_ATTEMPT','1')
+          hosts=['https://maven-central.storage-download.googleapis.com/maven2','https://repo.maven.apache.org/maven2']
+          def sha1(p):
+              h=hashlib.sha1()
+              with open(p,'rb') as f:
+                  for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+              return h.hexdigest()
+          def get(host,ext,out,tag,range_pair=None):
+              url=host+'/'+root+'/'+name+'.'+ext+'?verify='+nonce+'-'+tag
+              hdr=out.with_suffix(out.suffix+'.hdr')
+              cmd=['curl','--fail','--silent','--show-error','--connect-timeout','15','--max-time','120' if range_pair is None else '35','-H','Cache-Control: no-cache','-D',str(hdr),'-w','%{http_code} %{size_download}','-o',str(out),url]
+              if range_pair is not None:cmd[1:1]=['--range',str(range_pair[0])+'-'+str(range_pair[1])]
+              result=subprocess.run(cmd,capture_output=True,text=True)
+              vals=result.stdout.strip().split()
+              code=vals[0] if len(vals)==2 and re.fullmatch(r'\d{3}',vals[0]) else 'unknown'
+              size=out.stat().st_size if out.exists() else -1
+              print('SDK_PUBLIC_TRANSPORT',host.split('/')[2],tag,'http',code,'bytes',size,'success',result.returncode==0)
+              return result.returncode==0,code,hdr
+          def checksum(host,ext,work):
+              out=work/(ext+'.sha1')
+              ok,code,_=get(host,ext+'.sha1',out,ext+'-digest')
+              if not ok or not out.exists() or out.stat().st_size>256:return None
+              value=''.join(out.read_text(errors='replace').split()).lower()
+              good=bool(re.fullmatch(r'[0-9a-f]{40}',value))
+              print('SDK_DIGEST_SHAPE',host.split('/')[2],ext,good,'isJarPin',value==pin if ext=='jar' else 'n/a')
+              return value if good else None
+          def exact_jar(p):return p.exists() and p.stat().st_size==length and sha1(p)==pin
+          def ranges(host,work,jar):
+              step=16*1024*1024
+              with open(jar,'wb') as assembled:
+                  for start in range(0,length,step):
+                      end=min(length-1,start+step-1)
+                      part=work/('part-'+str(start))
+                      ok,code,hdr=get(host,'jar',part,'range-'+str(start),(start,end))
+                      if not ok:return False
+                      if code=='200' and exact_jar(part):
+                          assembled.close()
+                          part.replace(jar)
+                          return True
+                      headers=hdr.read_text(errors='replace')
+                      expected='bytes %d-%d/%d'%(start,end,length)
+                      ranges=[x.strip().lower() for x in re.findall(r'(?im)^content-range:\s*([^\r\n]+)',headers)]
+                      valid=code=='206' and expected in ranges and part.stat().st_size==end-start+1
+                      print('SDK_RANGE_EXACT',start,end,valid)
+                      if not valid:return False
+                      with open(part,'rb') as f:
+                          for chunk in iter(lambda:f.read(1024*1024),b''):assembled.write(chunk)
+                      part.unlink()
+              return exact_jar(jar)
+          verified=None
+          with tempfile.TemporaryDirectory() as d:
+              work=pathlib.Path(d)
+              range_used=False
+              for host in hosts:
+                  expected=checksum(host,'jar',work)
+                  if expected!=pin:continue
+                  jar=work/'jar'
+                  ok,_,_=get(host,'jar',jar,'jar-full')
+                  valid=ok and exact_jar(jar)
+                  print('SDK_FULL_JAR_EXACT',host.split('/')[2],valid)
+                  if not valid and not range_used:
+                      range_used=True
+                      valid=ranges(host,work,jar)
+                      print('SDK_ASSEMBLED_JAR_EXACT',host.split('/')[2],valid)
+                  if not valid:continue
+                  pomDigest=checksum(host,'pom',work)
+                  pom=work/'pom'
+                  ok,_,_=get(host,'pom',pom,'pom-full')
+                  if not ok or not pomDigest or sha1(pom)!=pomDigest:continue
+                  assert exact_jar(jar)
+                  jar.replace(dst/(name+'.jar'));pom.replace(dst/(name+'.pom'))
+                  (dst/(name+'.jar.sha1')).write_text(pin+'\n')
+                  (dst/(name+'.pom.sha1')).write_text(pomDigest+'\n')
+                  verified=host
+                  break
+          assert verified is not None
+          print('EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED')
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url='+verified+'\n')
+          PY
+      - name: Native debug compile and all JVM/Robolectric tests (aggregate only)
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest >"$RUNNER_TEMP/pose-parity-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, xml.etree.ElementTree as ET, re, os
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          allow={'WarmupTest','LaunchTest','TrainingTest','PoseTest','WarmupReadyUiTest','PoseProfilesTest','PoseGoldenTest','PoseInferenceRetryTest','ChairSideSelectionTest','PoseCameraPolicyTest','PoseCameraPolicyUiTest','WorkoutControlsTest','BridgeCameraUiTest','ChairGapObservationTest','ReferenceFinishSnapshotUiTest','ReviewedWeightedCameraUiTest','ReviewedWeightedCameraPrefillUiTest','ReferenceRotationSnapshotUiTest','PoseClosedSnapshotUiTest','CameraLandscapeAttachmentUiTest','LegacyRotationSnapshotUiTest'}
+          counts={}
+          for f in pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              a=ET.parse(f).getroot()
+              for k in totals: totals[k]+=int(a.attrib.get(k,0))
+              cls=a.attrib.get('name','').split('.')[-1]
+              if cls in allow:
+                  counts[cls]=int(a.attrib.get('tests',0))
+                  print('KNOWN_TEST_CLASS',cls,[(k,a.attrib.get(k,'0')) for k in totals])
+                  for t in a.findall('testcase'):
+                      if t.find('failure') is not None or t.find('error') is not None:
+                          method=t.attrib.get('name','')
+                          if re.fullmatch(r'[A-Za-z0-9_]{1,120}',method): print('KNOWN_TEST_FAILURE',cls,method)
+                          if cls in ('PoseCameraPolicyUiTest','BridgeCameraUiTest','ReferenceFinishSnapshotUiTest','ReviewedWeightedCameraUiTest','ReviewedWeightedCameraPrefillUiTest'):
+                              f=t.find('failure')
+                              if f is None: f=t.find('error')
+                              for line in (f.text or '').splitlines():
+                                  m=re.search(r'(?:PoseCameraPolicyUiTest|BridgeCameraUiTest|ReferenceFinishSnapshotUiTest|ReviewedWeightedCameraUiTest|ReviewedWeightedCameraPrefillUiTest)\.kt:(\d+)',line)
+                                  if m: print('ROTATION_FAILURE_SOURCE_LINE',m.group(1))
+          print('KOTLIN_NATIVE_TEST_AGGREGATE',totals,'gradle_exit',sys.argv[1])
+          data=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-parity-kotlin.log').read_text(errors='replace')
+          if int(sys.argv[1]):
+              patterns={'compile':'compilation error|compileDebugKotlin.*FAILED|unresolved reference','dependency':'could not resolve|could not download','network':'timed out|connection reset','sdk':'SDK location not found|license.*not accepted','test':'there were failing tests','resource':'no space left|daemon.*disappeared'}
+              print('NATIVE_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in patterns.items() if re.search(v,data,re.I)) or 'unclassified')
+              for line in data.splitlines():
+                  if not line.startswith('e: '):continue
+                  m=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseLowerReference|PoseCoreReference|PoseUpperReference|PoseReferenceSession|PoseCameraPolicy|Camera|MainActivity|Pose|ChairGapObservationTest|PoseProfilesTest|PoseGoldenTest|ReferenceFinishSnapshotUiTest|ReviewedWeightedCameraUiTest|ReviewedWeightedCameraPrefillUiTest)\.kt:(\d+):(\d+)',line)
+                  if m:print('KOTLIN_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+              sys.exit(1)
+          if totals['tests']!=75 or counts.get('LaunchTest')!=6 or totals['failures'] or totals['errors'] or totals['skipped'] or counts.get('PoseProfilesTest')!=2 or counts.get('PoseGoldenTest')!=4 or counts.get('PoseInferenceRetryTest')!=5 or counts.get('ChairSideSelectionTest')!=6 or counts.get('PoseCameraPolicyTest')!=7 or counts.get('PoseCameraPolicyUiTest')!=1 or counts.get('WorkoutControlsTest')!=3 or counts.get('WarmupReadyUiTest')!=2 or counts.get('BridgeCameraUiTest')!=2 or counts.get('ReferenceFinishSnapshotUiTest')!=2 or counts.get('ReviewedWeightedCameraUiTest')!=5 or counts.get('ReviewedWeightedCameraPrefillUiTest')!=5 or counts.get('ChairGapObservationTest')!=3 or counts.get('ReferenceRotationSnapshotUiTest')!=2 or counts.get('PoseClosedSnapshotUiTest')!=2 or counts.get('CameraLandscapeAttachmentUiTest')!=3 or counts.get('LegacyRotationSnapshotUiTest')!=3:sys.exit(1)
+          PY
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PY'
+          import json, pathlib, zipfile
+          root=pathlib.Path('../resources')
+          with zipfile.ZipFile('app/build/outputs/apk/debug/app-debug.apk') as z:
+              for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+                  assert z.read('assets/'+p)==(root/p).read_bytes()
+              assert 'assets/pose-golden-v1.json' not in z.namelist()
+              assets=[f for f in root.rglob('*') if f.is_file()]
+              assert len(assets)==402
+              for f in assets: assert z.read('assets/'+f.relative_to(root).as_posix())==f.read_bytes()
+              print('ANDROID_CURRENT_PACKAGED_RESOURCES',len(assets))
+          print('ANDROID_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          echo KOTLIN_NATIVE_DEBUG_AND_ALL_TESTS_PASSED
+      - name: Remove private source, APK, screenshots and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-kotlin.log"
