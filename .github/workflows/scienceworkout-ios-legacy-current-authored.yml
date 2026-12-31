@@ -1,0 +1,238 @@
+name: ScienceWorkout counted legacy SIDE paused/manual stale compact scroll fixture (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-legacy-current-authored-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-legacy-current-authored.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: ae98ebc08f51a45c95aa3766972829776ab9978a
+  APP_BASE_SHA: c2494d34958de59b9eac0d207a54d30ea090f4f2
+jobs:
+  ios-ui:
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 6
+      - name: Verify exact scoped counted legacy carry, unchanged inference and production policy
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "dbcb212aef35f6885b260f1a2337f9539e9e509e"
+          test "$(git hash-object swift/RepLab/RepLabApp.swift)" = "85477f081b6dff1d10e60944f9f1ce77749d8dbb"
+          diff -u <(printf '%s\n' migration/QA_NATIVE_IOS_LEGACY_ROTATION.md swift/RepLab/Camera.swift swift/RepLab/PoseCameraPolicy.swift swift/Tests/PoseParity/main.swift swift/Tests/main.swift) <(git diff --name-only "$APP_BASE_SHA" HEAD)
+          test "$(git hash-object swift/RepLab/Camera.swift)" = "78b54dc38941ffe84cab76cf3428cbc28f48c2e0"
+          test "$(git hash-object swift/RepLab/PoseCameraPolicy.swift)" = "e125ca52f60ac9daa7743d21010c014aa013ccfe"
+          test "$(git hash-object swift/RepLab/Pose.swift)" = "5b0afc3cdac2ab0fe2cf9f05db1790d84ebfe2d6"
+          test "$(git hash-object migration/pose-fixtures.json)" = "68f57423684d5faeb7adda2ff2c0ff27fad59203"
+          test "$(git rev-parse HEAD:resources)" = "$(git rev-parse HEAD^:resources)"
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = [PoseRouteKey(id:"bridge",view:"side"),PoseRouteKey(id:"hammer",view:"front"),PoseRouteKey(id:"raise",view:"front")]' swift/RepLab/PoseCameraPolicy.swift
+          python3 - <<'PY'
+          import pathlib,subprocess,os
+          p='swift/RepLab/Camera.swift';old=subprocess.check_output(['git','show',os.environ['APP_BASE_SHA']+':'+p]).decode();now=pathlib.Path(p).read_text()
+          m='\nfinal class PoseMonitor:'
+          assert old.count(m)==now.count(m)==1 and old.split(m)[0]==now.split(m)[0]
+          print('EXACT_CAMERA_FEED_INFERENCE_CLOSE_AND_COUNTER_BYTES_UNCHANGED')
+          PY
+          ./swift/check.sh >"$RUNNER_TEMP/bridge-ui-foundation.log" 2>&1 || { echo EXACT_LEGACY_FOUNDATION_FAILED; exit 1; }
+          grep -q '^Side-view fixtures passed for all eight countable movements.' "$RUNNER_TEMP/bridge-ui-foundation.log"
+          grep -qx SWIFT_LEGACY_AUTHORED_ROTATION_CARRY_AND_HISTORICAL_FINISH_CONTRACT_PASSED "$RUNNER_TEMP/bridge-ui-foundation.log"
+          grep -qx SWIFT_PRODUCTION_BRIDGE_SIDE_ACTUAL_AUTHORED_THREE_DRAINED_AND_LOGGED_ONCE "$RUNNER_TEMP/bridge-ui-foundation.log"
+          grep -qx SWIFT_PRODUCTION_WEIGHTED_FRONT_BOTH_ACTUAL_AUTHORED_DRAIN_AND_LOAD_ONCE_PASSED "$RUNNER_TEMP/bridge-ui-foundation.log"
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/bridge-ui-parity.log" 2>&1 || { echo EXACT_LEGACY_POLICY_PARITY_FAILED; exit 1; }
+          grep -qx SWIFT_MANAGED_LEGACY_SINGLE_SIDE_POLICY_SCOPE_PASSED "$RUNNER_TEMP/bridge-ui-parity.log"
+          echo "CURRENT_UI_SWIFT_TREE $(git rev-parse HEAD:swift)"
+          echo "CURRENT_UI_REPLAB_TREE $(git rev-parse HEAD:swift/RepLab)"
+          echo SWIFT_MANAGED_LEGACY_SINGLE_SIDE_POLICY_SCOPE_PASSED
+          echo SWIFT_LEGACY_AUTHORED_ROTATION_CARRY_AND_HISTORICAL_FINISH_CONTRACT_PASSED
+      - name: Prepare disposable simulator-only test seam; keep production captureOutput/close and UI bodies exact
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,json,hashlib
+          camera=pathlib.Path('swift/RepLab/Camera.swift')
+          dash=pathlib.Path('swift/RepLab/RepLabApp.swift')
+          before=camera.read_text()
+          prefix='  func start(_ orientation: AVCaptureVideoOrientation) {\n'
+          assert before.count(prefix)==1
+          injection="    if ProcessInfo.processInfo.arguments.contains(\"--qa-bridge-ui\") {\n      queue.async { [self] in\n        guard !closed,referenceSession==nil else{return}\n        let args=ProcessInfo.processInfo.arguments\n        let marker=UserDefaults(suiteName:\"qa.bridge.ui\")!\n        let starts=marker.integer(forKey:\"qa.legacy.feedStarts\")+1\n        marker.set(starts,forKey:\"qa.legacy.feedStarts\")\n        let all=try! JSONSerialization.jsonObject(with:Data(QABridgeFrames.json.utf8)) as! [String:[[String:[Double]]]]\n        let frames=all[args.contains(\"--qa-push\") ? \"push\":\"squat\"]!\n        func hold(_ i:Int,_ t:Int){\n          let points=Dictionary(uniqueKeysWithValues:frames[i].map{(Int($0.key)!,Joint(x:$0.value[0],y:$0.value[1]))})\n          for n in 0..<3{counter.updateObserved(points,t+n*120,personCount:1)}\n        }\n        hold(0,0);hold(1,500)\n        precondition(counter.count==0)\n        if args.contains(\"--qa-legacy-rotation\") && starts>1 {\n          marker.set(counter.count,forKey:\"qa.legacy.replacementPartial\")\n          receive([:],CGSize(width:650,height:310),0,\"Side view · Show your full body\")\n          return\n        }\n        hold(0,1000);hold(0,1500)\n        precondition(counter.count==1)\n        receive([:],CGSize(width:650,height:310),1,\"Side view · Show your full body\")\n        hold(1,2000)\n        if args.contains(\"--qa-legacy-rotation\") {\n          precondition(counter.count==1)\n          marker.set(counter.count,forKey:\"qa.legacy.initialAcceptedBeforePartial\")\n        }else{\n          hold(0,2500);hold(0,3000)\n          precondition(counter.count==2)\n          marker.set(counter.count,forKey:\"qa.legacy.actualAcceptedBeforeFinish\")\n          // Intentionally keep only the first accepted callback painted; actual old counter has two.\n        }\n      }\n      return\n    }\n"
+          after=before.replace(prefix,prefix+injection)
+          def feed_body(s):
+              return s[s.index('  func captureOutput('):s.index('\nfinal class PoseMonitor')]
+          def close_body(s):
+              return s[s.index('  func close(snapshot:'):s.index('  enum CameraIssue:')]
+          assert feed_body(before)==feed_body(after) and close_body(before)==close_body(after)
+          print('QA_PRODUCTION_CAPTURE_OUTPUT_SHA',hashlib.sha256(feed_body(before).encode()).hexdigest())
+          print('QA_PRODUCTION_CLOSE_SHA',hashlib.sha256(close_body(before).encode()).hexdigest())
+          stop_needle='    lock.invalidate()\n    feed?.close()\n    feed=nil\n    switching=false'
+          stop_hook='    lock.invalidate()\n    feed?.close()\n    if ProcessInfo.processInfo.arguments.contains("--qa-legacy-finish"){feed?.close{raw in UserDefaults(suiteName:"qa.bridge.ui")!.set(raw,forKey:"qa.legacy.finalCloseSnapshot")}}\n    feed=nil\n    switching=false'
+          assert after.count(stop_needle)==1
+          observed=after.replace(stop_needle,stop_hook)
+          assert observed.replace(stop_hook,stop_needle)==after
+          assert feed_body(before)==feed_body(observed) and close_body(before)==close_body(observed)
+          start_needle='  private func startSelected(){\n'
+          start_hook='    if ProcessInfo.processInfo.arguments.contains("--qa-bridge-ui"){let m=UserDefaults(suiteName:"qa.bridge.ui")!;var gens=m.array(forKey:"qa.legacy.mountedGenerations") as? [Int] ?? [];gens.append(token);m.set(gens,forKey:"qa.legacy.mountedGenerations")}\n'
+          assert observed.count(start_needle)==1
+          mounted=observed.replace(start_needle,start_needle+start_hook)
+          assert mounted.replace(start_needle+start_hook,start_needle)==observed
+          assert feed_body(before)==feed_body(mounted) and close_body(before)==close_body(mounted)
+          camera.write_text(mounted)
+          old=dash.read_text()
+          needle='  init(catalog: Catalog) { _t = StateObject(wrappedValue: Trainer(catalog: catalog)) }'
+          assert old.count(needle)==1
+          seed="  init(catalog: Catalog) {\n    if ProcessInfo.processInfo.arguments.contains(\"--qa-bridge-ui\") {\n      _t=StateObject(wrappedValue:Self.qaTrainer(catalog))\n    } else {\n      _t=StateObject(wrappedValue:Trainer(catalog:catalog))\n    }\n  }\n  private static func qaTrainer(_ catalog:Catalog)->Trainer{\n    let key=\"qa.bridge.ui\"\n    let storage=UserDefaults(suiteName:key)!\n    storage.removePersistentDomain(forName:key)\n    let trainer=Trainer(catalog:catalog,storage:storage)\n    let id=ProcessInfo.processInfo.arguments.contains(\"--qa-push\") ? \"push\":\"squat\"\n    let plan=Plan(name:\"QA legacy\",minutes:10,score:\"3\",warm:60,blocks:[\"\\(id)|hinge|2|75\"])\n    trainer.begin(plan);trainer.state[\"tracking\"]=\"Manual\";trainer.work()\n    storage.set(trainer.generation,forKey:\"qa.legacy.seedGeneration\")\n    storage.set(ProcessInfo.processInfo.arguments.first(where:{$0.hasPrefix(\"--qa-case-\")}) ?? \"\",forKey:\"qa.legacy.case\")\n    return trainer\n  }"
+          new=old.replace(needle,seed)
+          assert new.replace(seed,needle)==old
+          dash.write_text(new)
+          fixtures=json.loads(pathlib.Path('migration/pose-fixtures.json').read_text())
+          selected={k:fixtures[k] for k in ('squat','push')}
+          payload=json.dumps(selected,separators=(',',':'))
+          pathlib.Path('swift/RepLab/QABridgeFrames.swift').write_text('import Foundation\nenum QABridgeFrames { static let json = #"""\n'+payload+'\n"""# }\n')
+          ui=pathlib.Path('swift/QABridgeUITests')
+          ui.mkdir()
+          (ui/'BridgeCameraUITests.swift').write_text("import XCTest\nfinal class BridgeCameraUITests:XCTestCase {\n  override func setUpWithError() throws{continueAfterFailure=false}\n  private func launch(_ id:String,rotation:Bool,cancel:Bool=false)->XCUIApplication{\n    XCUIDevice.shared.orientation = .portrait\n    let app=XCUIApplication()\n    let kind=id==\"push\" ? \"Push\":\"Squat\"\n    let method=\"test\"+kind+(cancel ? \"PauseManualStale\":rotation ? \"RotationRetainOne\":\"HistoricalDisplayedFinish\")\n    app.launchArguments=[\"--qa-bridge-ui\",rotation ? \"--qa-legacy-rotation\":\"--qa-legacy-finish\",\"--qa-case-\"+method]+(id==\"push\" ? [\"--qa-push\"]:[])\n    app.launch()\n    XCTAssertTrue(app.buttons.matching(NSPredicate(format:\"label BEGINSWITH %@\", \"Log set\")).firstMatch.waitForExistence(timeout:12))\n    let camera=app.buttons.matching(NSPredicate(format:\"label == %@\", \"Camera\")).firstMatch\n    XCTAssertTrue(camera.waitForExistence(timeout:8) && camera.isEnabled && camera.isHittable)\n    camera.tap()\n    return app\n  }\n  private func label(_ app:XCUIApplication,_ text:String)->XCUIElement{\n    app.staticTexts.matching(NSPredicate(format:\"label == %@\",text)).firstMatch\n  }\n  private func button(_ app:XCUIApplication,_ text:String)->XCUIElement{\n    app.buttons.matching(NSPredicate(format:\"label == %@\",text)).firstMatch\n  }\n  private func observe(_ app:XCUIApplication,_ target:Int,_ stage:String)->Int{\n    XCTAssertTrue(label(app,\"Side view · Show your full body\").waitForExistence(timeout:12))\n    let zero=label(app,\"0 / \\(target)\"),one=label(app,\"1 / \\(target)\"),two=label(app,\"2 / \\(target)\")\n    let available=NSPredicate{_,_ in zero.exists || one.exists || two.exists}\n    XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:available,object:nil)],timeout:8),.completed)\n    RunLoop.current.run(until:Date().addingTimeInterval(0.7))\n    let visible=[zero.exists,one.exists,two.exists]\n    XCTAssertEqual(visible.filter{$0}.count,1)\n    let count=visible.firstIndex(of:true) ?? -1\n    print(\"QA_LEGACY_TALLY\",stage,\"COUNT\",count,\"FINISH_ENABLED\",button(app,\"Finish set\").isEnabled)\n    return count\n  }\n  private func rotate(_ app:XCUIApplication,_ landscape:Bool){\n    XCUIDevice.shared.orientation = landscape ? .landscapeLeft:.portrait\n    let orientation=NSPredicate{_,_ in\n      let f=app.windows.firstMatch.frame\n      return landscape ? f.width>f.height:f.height>f.width\n    }\n    XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:orientation,object:nil)],timeout:12),.completed)\n  }\n  private func tap(_ app:XCUIApplication,_ element:XCUIElement,preferUp:Bool=true,tag:String=\"OTHER\"){\n    XCTAssertTrue(element.waitForExistence(timeout:8))\n    let window=app.windows.firstMatch\n    print(\"QA_LEGACY_CONTROL_BEFORE\",tag,\"IN_WINDOW\",element.frame.intersects(window.frame),\"HIT\",element.isHittable,\"ENABLED\",element.isEnabled)\n    for _ in 0..<4 {\n      if element.isHittable{break}\n      let scroll=app.scrollViews.firstMatch\n      if scroll.exists{if preferUp{scroll.swipeUp()}else{scroll.swipeDown()}}\n      else{if preferUp{app.swipeUp()}else{app.swipeDown()}}\n      RunLoop.current.run(until:Date().addingTimeInterval(0.25))\n    }\n    let ready=NSPredicate{_,_ in element.isHittable && element.isEnabled && element.frame.intersects(window.frame)}\n    XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:nil)],timeout:6),.completed)\n    print(\"QA_LEGACY_CONTROL_AFTER\",tag,\"IN_WINDOW\",element.frame.intersects(window.frame),\"HIT\",element.isHittable,\"ENABLED\",element.isEnabled)\n    element.tap()\n  }\n  private func rotation(_ id:String){\n    let target=id==\"push\" ? 6:10\n    let app=launch(id,rotation:true)\n    XCTAssertEqual(observe(app,target,\"INITIAL\"),1)\n    rotate(app,true);let landscape=observe(app,target,\"LANDSCAPE\")\n    rotate(app,false);let portrait=observe(app,target,\"PORTRAIT\")\n    rotate(app,true);let second=observe(app,target,\"LANDSCAPE_AGAIN\")\n    rotate(app,false);let final=observe(app,target,\"PORTRAIT_AGAIN\")\n    print(\"QA_LEGACY_ROTATION_COUNTS\",landscape,portrait,second,final)\n    XCTAssertEqual([landscape,portrait,second,final],[1,1,1,1],\"Legacy rotation must retain one completed rep through partial replacement\")\n    tap(app,button(app,\"Finish set\"))\n    XCTAssertTrue(label(app,\"Rest\").waitForExistence(timeout:12) && label(app,\"1 / 4\").exists && button(app,\"Undo last set\").exists)\n    XCTAssertFalse(button(app,\"Finish set\").exists)\n    RunLoop.current.run(until:Date().addingTimeInterval(2))\n    XCTAssertTrue(label(app,\"Rest\").exists && label(app,\"1 / 4\").exists && button(app,\"Undo last set\").exists)\n    print(\"QA_LEGACY_ROTATION_RETAINED_FINISH_ONCE\")\n    app.terminate()\n  }\n  private func displayedFinish(_ id:String){\n    let target=id==\"push\" ? 6:10\n    let app=launch(id,rotation:false)\n    XCTAssertEqual(observe(app,target,\"BEFORE_FINISH\"),1)\n    tap(app,button(app,\"Finish set\"))\n    XCTAssertTrue(label(app,\"Rest\").waitForExistence(timeout:12))\n    XCTAssertTrue(label(app,\"1 / 4\").exists && button(app,\"Undo last set\").exists)\n    XCTAssertFalse(button(app,\"Finish set\").exists)\n    RunLoop.current.run(until:Date().addingTimeInterval(2))\n    XCTAssertTrue(label(app,\"Rest\").exists && label(app,\"1 / 4\").exists && button(app,\"Undo last set\").exists)\n    print(\"QA_LEGACY_HISTORICAL_DISPLAYED_FINISH_REST_ONCE\")\n    app.terminate()\n  }\n  private func pauseManualStale(_ id:String){\n    let target=id==\"push\" ? 6:10\n    let app=launch(id,rotation:true,cancel:true)\n    XCTAssertEqual(observe(app,target,\"INITIAL\"),1)\n    rotate(app,true);XCTAssertEqual(observe(app,target,\"LANDSCAPE_BEFORE_PAUSE\"),1)\n    let backs=app.buttons.matching(NSPredicate(format:\"label MATCHES %@\", \"‹\\\\s*Back\"))\n    XCTAssertEqual(backs.count,1)\n    tap(app,backs.firstMatch,preferUp:false,tag:\"BACK\")\n    XCTAssertTrue(label(app,\"Workout paused\").waitForExistence(timeout:12))\n    tap(app,button(app,\"Resume\"),preferUp:false,tag:\"RESUME\")\n    XCTAssertEqual(observe(app,target,\"RESUMED_NEW_GENERATION\"),0)\n    XCTAssertFalse(button(app,\"Finish set\").isEnabled)\n    tap(app,button(app,\"Stop camera\"),tag:\"STOP\")\n    XCTAssertTrue(app.buttons.matching(NSPredicate(format:\"label BEGINSWITH %@\", \"Log set\")).firstMatch.waitForExistence(timeout:8))\n    XCTAssertFalse(button(app,\"Finish set\").exists)\n    let camera=button(app,\"Camera\")\n    tap(app,camera,preferUp:false,tag:\"CAMERA\")\n    XCTAssertEqual(observe(app,target,\"MANUAL_NEW_GENERATION\"),0)\n    XCTAssertFalse(button(app,\"Finish set\").isEnabled)\n    rotate(app,false);XCTAssertEqual(observe(app,target,\"PORTRAIT_AFTER_MANUAL\"),0)\n    XCTAssertFalse(button(app,\"Finish set\").isEnabled)\n    print(\"QA_LEGACY_PAUSE_MANUAL_STALE_CARRY_DISCARDED\")\n    app.terminate()\n  }\n  func testSquatPauseManualStale(){pauseManualStale(\"squat\")}\n  func testPushPauseManualStale(){pauseManualStale(\"push\")}\n  func testSquatRotationRetainOne(){rotation(\"squat\")}\n  func testPushRotationRetainOne(){rotation(\"push\")}\n  func testSquatHistoricalDisplayedFinish(){displayedFinish(\"squat\")}\n  func testPushHistoricalDisplayedFinish(){displayedFinish(\"push\")}\n}\n")
+          project=pathlib.Path('swift/project.yml')
+          p=project.read_text()
+          p+="\n  QABridgeUITests:\n    type: bundle.ui-testing\n    platform: iOS\n    deploymentTarget: \"16.0\"\n    sources: [QABridgeUITests]\n    dependencies:\n      - target: RepLab\n    settings:\n      PRODUCT_BUNDLE_IDENTIFIER: at.persie0.replab.qabridgeuitests\n      GENERATE_INFOPLIST_FILE: YES\n      SWIFT_VERSION: \"5.0\"\nschemes:\n  QABridge:\n    build:\n      targets:\n        RepLab: all\n        QABridgeUITests: [test]\n    test:\n      targets: [QABridgeUITests]\n"
+          project.write_text(p)
+          print('QA_LEGACY_AUTHORED_ONLY_SIDECOUNTER_ROTATION_PARTIAL_HELD_AND_CANCEL')
+          PY
+      - name: Build simulator app and XCUITest runner in disposable derived data
+        id: qa-build
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen >"$RUNNER_TEMP/bridge-ui-brew.log" 2>&1
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/bridge-ui-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/bridge-ui-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+          grep -Fq 'MediaPipeTasksVision (0.10.35)' Podfile.lock
+          xcrun simctl list devices available -j >"$RUNNER_TEMP/bridge-ui-devices.json"
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['RUNNER_TEMP']+'/bridge-ui-devices.json'))['devices']
+          choices=[(runtime,x) for runtime,devs in d.items() for x in devs if x.get('isAvailable',True) and x.get('name','').startswith('iPhone')]
+          assert choices
+          runtime,x=choices[-1]
+          print('SELECTED_IPHONE_SIMULATOR',x['name'],runtime)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('BRIDGE_SIM_UDID='+x['udid']+'\n')
+          PY
+          status=0
+          xcodebuild -workspace RepLab.xcworkspace -scheme QABridge -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath "$RUNNER_TEMP/bridge-ui-derived" CODE_SIGNING_ALLOWED=NO build-for-testing >"$RUNNER_TEMP/bridge-ui-build.log" 2>&1 || status=$?
+          if [ "$status" != 0 ]; then
+              echo IOS_BRIDGE_UI_BUILD_FAILED
+              python3 - <<'PY'
+          import pathlib,re,os
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/bridge-ui-build.log').read_text(errors='replace')
+          for l in s.splitlines():
+              m=re.search(r'(Camera|RepLabApp|QABridgeFrames|BridgeCameraUITests)\.swift:(\d+):(\d+):',l)
+              if m and 'error:' in l: print('UI_BUILD_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+          print('SCHEME_MISSING',bool(re.search('does not contain a scheme|not currently configured for the test action',s,re.I)))
+          PY
+              exit 1
+          fi
+          app="$RUNNER_TEMP/bridge-ui-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          python3 check-package.py "$app" | tee "$RUNNER_TEMP/bridge-ui-package.log"
+          grep -qx 'IOS_NONRESERVED_BUNDLE_AND_EXACT_PACKAGED_RESOURCE_FILES 402' "$RUNNER_TEMP/bridge-ui-package.log"
+          echo EXACT_QA_SIMULATOR_APP_PACKAGE_402_AND_UI_RUNNER_BUILT
+      - name: Boot and install QA-only app (prior denied control verified separately)
+        id: qa-boot
+        working-directory: private-app/swift
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/bridge-ui-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          xcrun simctl boot "$BRIDGE_SIM_UDID" >"$RUNNER_TEMP/bridge-ui-boot.log" 2>&1 || true
+          xcrun simctl bootstatus "$BRIDGE_SIM_UDID" -b >>"$RUNNER_TEMP/bridge-ui-boot.log" 2>&1 || { echo UI_SIM_BOOT_FAILED; exit 1; }
+          xcrun simctl install "$BRIDGE_SIM_UDID" "$app" >"$RUNNER_TEMP/bridge-ui-install.log" 2>&1 || { echo UI_SIM_INSTALL_FAILED; exit 1; }
+      - name: Grant simulator camera for legacy authored lifecycle
+        working-directory: private-app/swift
+        run: |
+          set -euo pipefail
+          xcrun simctl privacy "$BRIDGE_SIM_UDID" grant camera at.persie0.replab >"$RUNNER_TEMP/bridge-ui-grant.log" 2>&1 || { echo UI_SIM_CAMERA_GRANT_FAILED; exit 1; }
+      - name: Standing and floor actual authored carry, historical Finish and stale generations
+        working-directory: private-app/swift
+        run: |
+          set -euo pipefail
+          failed=0
+          for method in testSquatRotationRetainOne testPushRotationRetainOne testSquatHistoricalDisplayedFinish testPushHistoricalDisplayedFinish testSquatPauseManualStale testPushPauseManualStale; do
+            stop="$RUNNER_TEMP/legacy-stop-$method";rm -f "$stop"
+            python3 - "$BRIDGE_SIM_UDID" "$stop" "$method" >"$RUNNER_TEMP/$method.observer.log" 2>&1 <<'PY' &
+          import sys,pathlib,os,json,plistlib,time,subprocess
+          udid,stop,method=sys.argv[1:];stop=pathlib.Path(stop);seen=False;reads=0;containers=set();deadline=time.monotonic()+360
+          selected='push' if 'Push' in method else 'squat';rotation='Rotation' in method;cancel='PauseManual' in method
+          while not stop.exists() and time.monotonic()<deadline:
+              try:
+                  container=subprocess.check_output(['xcrun','simctl','get_app_container',udid,'at.persie0.replab','data'],stderr=subprocess.DEVNULL,text=True,timeout=3).strip()
+                  containers.add(container)
+                  p=pathlib.Path(container)/'Library/Preferences/qa.bridge.ui.plist'
+                  v=plistlib.loads(p.read_bytes());s=json.loads(v['native-v2']);rows=s['run']['log'];reads+=1
+                  if v.get('qa.legacy.case')=='--qa-case-'+method and not cancel and len(rows)==1 and rows[-1]['id']==selected and rows[-1]['method']=='camera' and rows[-1]['reps']==1:
+                      if rotation and v.get('qa.legacy.initialAcceptedBeforePartial')==1 and v.get('qa.legacy.replacementPartial')==0:seen=True
+                      elif not rotation and v.get('qa.legacy.actualAcceptedBeforeFinish')==2 and v.get('qa.legacy.finalCloseSnapshot')==2:seen=True
+              except (OSError,ValueError,TypeError,KeyError,plistlib.InvalidFileException,subprocess.SubprocessError):pass
+              time.sleep(.25)
+          print('HOST_OBSERVED_LEGACY_EXACT_ROW',seen,'SUCCESSFUL_PREFERENCE_READS',reads,'DISTINCT_CONTAINERS',len(containers))
+          PY
+            observer=$!
+            status=0
+            xcodebuild -workspace RepLab.xcworkspace -scheme QABridge -configuration Debug -destination "id=$BRIDGE_SIM_UDID" -derivedDataPath "$RUNNER_TEMP/bridge-ui-derived" -parallel-testing-enabled NO -only-testing:"QABridgeUITests/BridgeCameraUITests/$method" -resultBundlePath "$RUNNER_TEMP/$method.xcresult" CODE_SIGNING_ALLOWED=NO test-without-building >"$RUNNER_TEMP/$method.log" 2>&1 || status=$?
+            touch "$stop";wait "$observer" || true
+            container="$(xcrun simctl get_app_container "$BRIDGE_SIM_UDID" at.persie0.replab data)"
+            if ! python3 - "$status" "$container" "$method" <<'PY'
+          import sys,pathlib,os,re,plistlib,json
+          method=sys.argv[3];rotation='Rotation' in method;cancel='PauseManual' in method;id='push' if 'Push' in method else 'squat'
+          log=pathlib.Path(os.environ['RUNNER_TEMP']+'/'+method+'.log').read_text(errors='replace')
+          observer=pathlib.Path(os.environ['RUNNER_TEMP']+'/'+method+'.observer.log').read_text(errors='replace')
+          for line in log.splitlines():
+              m=re.search(r'(QA_LEGACY_TALLY [A-Z_]+ COUNT [012] FINISH_ENABLED (?:true|false)|QA_LEGACY_ROTATION_COUNTS [012] [012] [012] [012]|QA_LEGACY_(?:ROTATION_RETAINED_FINISH_ONCE|HISTORICAL_DISPLAYED_FINISH_REST_ONCE|PAUSE_MANUAL_STALE_CARRY_DISCARDED))',line)
+              if m:print(m.group(1))
+              controls=re.search(r'(QA_LEGACY_CONTROL_(?:BEFORE|AFTER) (?:STOP|CAMERA|BACK|RESUME) IN_WINDOW (?:true|false) HIT (?:true|false) ENABLED (?:true|false))',line)
+              if controls:print(controls.group(1))
+              n=re.search(r'BridgeCameraUITests\.swift:(\d+):.*(?:failed|error:)',line)
+              if n:print('LEGACY_AUTHORED_ASSERTION_LINE',n.group(1))
+          m=re.search(r'(HOST_OBSERVED_LEGACY_EXACT_ROW (?:True|False) SUCCESSFUL_PREFERENCE_READS \d+ DISTINCT_CONTAINERS \d+)',observer)
+          if m:print(m.group(1))
+          p=pathlib.Path(sys.argv[2])/'Library/Preferences/qa.bridge.ui.plist'
+          values=plistlib.loads(p.read_bytes());state=json.loads(values['native-v2']);rows=state['run']['log']
+          starts=values.get('qa.legacy.feedStarts',0);initial=values.get('qa.legacy.initialAcceptedBeforePartial');partial=values.get('qa.legacy.replacementPartial');actual=values.get('qa.legacy.actualAcceptedBeforeFinish');snapshot=values.get('qa.legacy.finalCloseSnapshot')
+          gens=values.get('qa.legacy.mountedGenerations',[])
+          print('LEGACY_AUTHORED_RESULT',method,'EXIT',sys.argv[1],'STARTS',starts,'MOUNTS',len(gens),'GENERATIONS',len(set(gens)),'INITIAL',initial,'REPLACEMENT_PARTIAL',partial,'ACTUAL',actual,'CLOSE_SNAPSHOT',snapshot,'LOG_COUNT',len(rows),'SAVED_REPS',rows[-1].get('reps') if rows else None)
+          assert int(sys.argv[1])==0 and values.get('qa.legacy.case')=='--qa-case-'+method
+          if cancel:
+              assert starts>=4 and len(set(gens))>=3 and len(rows)==0 and state.get('tracking')=='Camera'
+              assert 'QA_LEGACY_PAUSE_MANUAL_STALE_CARRY_DISCARDED' in log
+              print('EXACT_LEGACY_PAUSE_MANUAL_STALE_ZERO_LOGS',method)
+          elif rotation:
+              assert starts>=5 and len(set(gens))==1 and initial==1 and partial==0
+              assert 'QA_LEGACY_ROTATION_COUNTS 1 1 1 1' in log and 'QA_LEGACY_ROTATION_RETAINED_FINISH_ONCE' in log
+              assert m and 'HOST_OBSERVED_LEGACY_EXACT_ROW True' in m.group(1)
+              assert len(rows)==1 and rows[0]['id']==id and rows[0]['method']=='camera' and rows[0]['reps']==1
+              print('EXACT_LEGACY_ROTATION_CARRY_PARTIAL_FINISH_ONCE',method)
+          else:
+              assert starts==1 and len(set(gens))==1 and actual==snapshot==2
+              assert 'QA_LEGACY_HISTORICAL_DISPLAYED_FINISH_REST_ONCE' in log
+              assert m and 'HOST_OBSERVED_LEGACY_EXACT_ROW True' in m.group(1)
+              assert len(rows)==1 and rows[0]['id']==id and rows[0]['method']=='camera' and rows[0]['reps']==1
+              print('EXACT_LEGACY_HISTORICAL_DISPLAYED_ONE_ACTUAL_DRAINED_TWO',method)
+          PY
+            then failed=1; fi
+          done
+          test "$failed" = 0
+      - name: Clean local-only simulator QA
+        if: always()
+        run: |
+          xcrun simctl shutdown "${BRIDGE_SIM_UDID:-unavailable}" >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/bridge-ui-derived" "$RUNNER_TEMP/testDeniedManualFallback.xcresult" "$RUNNER_TEMP/testAuthorizedSidePauseRotationAndFinishDrain.xcresult"
+          echo NO_UPLOAD_NO_STORE_NO_PHYSICAL_CAMERA
