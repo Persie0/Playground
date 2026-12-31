@@ -1,0 +1,61 @@
+name: FileRepair PR79 private-source Rust verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-pr79-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr79-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: df080b0e87e8a8e1d30f619c114eb6f31982e082
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and toolchain
+        working-directory: source
+        run: |
+          test "$(git rev-parse HEAD)" = df080b0e87e8a8e1d30f619c114eb6f31982e082
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup run 1.100.1 rustc --version
+      - name: Verify actual scoped Rust regression and full suite
+        working-directory: source/rust_repair_bridge/rust
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+        shell: bash
+        run: |
+          set +e
+          rustup run 1.100.1 cargo test --locked hourly_restores_single_bit_psd_color_mode_length > "$RUNNER_TEMP/fr79-focused.log" 2>&1
+          frc=$?
+          rustup run 1.100.1 cargo test --locked --all-targets > "$RUNNER_TEMP/fr79-full.log" 2>&1
+          trc=$?
+          set -e
+          echo "Rust focused/full exit codes: $frc/$trc"
+          grep -E '^test result: (ok|FAILED)\.' "$RUNNER_TEMP/fr79-focused.log" "$RUNNER_TEMP/fr79-full.log" | sed -E 's#^.*:test result:#test result:#' || true
+          grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr79-focused.log" "$RUNNER_TEMP/fr79-full.log" | sed -E 's#^.*:error#error#' | sort -u || true
+          python3 - <<'PY'
+          import os, pathlib, re, hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          focused=(root/'fr79-focused.log').read_text(errors='replace')
+          full=(root/'fr79-full.log').read_text(errors='replace')
+          assert re.search(r'test result: ok\. 1 passed; 0 failed',focused), 'Expected focused PSD color-mode length regression'
+          for failed in re.findall(r'^test ([A-Za-z0-9_:]+) \.\.\. FAILED$', full, flags=re.M):
+              print('Failed regression ID SHA256:',hashlib.sha256(failed.encode()).hexdigest())
+          rows=re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;',full)
+          sums=[sum(int(r[i]) for r in rows) for i in range(3)]
+          print('Rust total passed/failed/ignored:',*sums)
+          assert sums[0]>=670 and sums[1]==0, 'Expected full new Rust suite'
+          PY
+          test "$frc" = 0 && test "$trc" = 0
