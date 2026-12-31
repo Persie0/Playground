@@ -1,0 +1,66 @@
+name: FileRepair media preview compatibility diagnostic
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-pr110-media-diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 022fc6c2173f4e7ccb9273d847ac2e97f54eb48b
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Set up pinned Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Check media fixture compatibility without publishing private logs
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg >/dev/null
+          fi
+          ffmpeg -version | head -1
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/media-pub.log" 2>&1
+          set +e
+          flutter test --machine --concurrency=1 test/media_preview_test.dart > "$RUNNER_TEMP/media.jsonl" 2>&1
+          exit_code=$?
+          set -e
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib,re
+          events=[]
+          for line in (pathlib.Path(os.environ['RUNNER_TEMP'])/'media.jsonl').read_text(errors='replace').splitlines():
+              try:
+                  v=json.loads(line)
+                  if isinstance(v,dict): events.append(v)
+              except ValueError: pass
+          names={e['test']['id']:e['test']['name'] for e in events if e.get('type')=='testStart' and isinstance(e.get('test'), dict)}
+          done=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+          print('Media checks:',len(done),'failed:',sum(e.get('result')!='success' for e in done),'skipped:',sum(e.get('skipped',False) for e in done))
+          for e in events:
+              if e.get('type')=='error':
+                  msg=str(e.get('error'))
+                  print('Test name fingerprint:',hashlib.sha256(names.get(e.get('testID'),'').encode()).hexdigest())
+                  print('Error fingerprint:',hashlib.sha256(msg.encode()).hexdigest())
+                  for line in msg.splitlines():
+                      m=re.match(r'^\s*(Expected|Actual|Which):\s*(.*)$',line)
+                      if m:
+                          value=m.group(2)
+                          print(m.group(1),'synthetic numeric values:',re.findall(r'(?<![a-zA-Z])[-+]?\d+(?:\.\d+)?',value),'empty list:',value.strip()=='[]','null:',value.strip() in ('<null>','null'))
+          PY
+          exit "$exit_code"
