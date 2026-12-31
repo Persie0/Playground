@@ -1,0 +1,446 @@
+name: ScienceWorkout exact current reviewed weighted camera active-unit gate and prefill native regression (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-reviewed-weighted-camera-combined-final-20261231
+    paths:
+      - .github/workflows/scienceworkout-reviewed-weighted-camera-combined-final.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: caeebca6113652da57a72e0d956608ef59ced5f8
+  APP_BASE_SHA: 950205b34ff3560c0d355d29a23178ce84b03171
+  APP_TREE: 7de731c14304fb048e0ec6a64a0fbad90ae6d930
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact reviewed weighted Android load correction and unchanged Swift/archived source
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraPrefillUiTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraUiTest.kt migration/QA_NATIVE_WEIGHTED_CAMERA.md) <(git diff --name-only HEAD^ HEAD)
+          test "$(git rev-parse HEAD:resources)" = "5774f8e4e8b2883b99e6b087583371f495bd98ac"
+          test "$(git rev-parse HEAD:resources)" = "$(git rev-parse HEAD^:resources)"
+          echo EXACT_CURRENT_PARENT_RESOURCE_TREE_UNCHANGED
+          python3 - <<'PY'
+          import pathlib,subprocess
+          p='swift/RepLab/Camera.swift'
+          marker='\nprivate final class PoseMonitor:'
+          old=subprocess.check_output(['git','show','HEAD^:'+p]).decode()
+          now=pathlib.Path(p).read_text()
+          assert old.split(marker)[0] == now.split(marker)[0]
+          print('EXACT_CAMERA_FEED_PROCESSING_MODEL_AND_CLOSE_BODY_UNCHANGED')
+          PY
+          git diff --quiet HEAD^ HEAD -- old resources swift
+          node migration/export.mjs | cmp - resources/catalog.json
+          node migration/export-pose-profiles.mjs | cmp - resources/pose-profiles.json
+          node migration/export-pose-golden.mjs | cmp - migration/pose-golden-v1.json
+          test "$(sha256sum resources/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+          node -e "const c=require('./resources/catalog.json'); if(c.warmupDedicatedIds.length!==15 || new Set(c.warmupDedicatedIds).size!==15 || c.warmupIds.length!==17 || c.warmupDedicatedIds.some(id=>!c.warmupIds.includes(id))) process.exit(1); console.log('ALL_15_DEDICATED_WARMUP_METADATA')"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/Camera.kt)" = "cc1923ed62d014eda2af5bf4158d6afd873ebcde"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/Pose.kt)" = "955af2a1da546b6de1b49613d5d20d388751021a"
+          test "$(git hash-object swift/RepLab/Pose.swift)" = "5b0afc3cdac2ab0fe2cf9f05db1790d84ebfe2d6"
+          test "$(git hash-object swift/RepLab/Camera.swift)" = "6a3b38cc96f003199fd348a60c844957f6e47212"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt)" = "347aeeeb352cb18f67f907a5e18f21227b3db0fe"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseCoreReference.kt)" = "e36e8b7a2d914e7b4019bde348de14af5f7ae13d"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseCycle.kt)" = "94245f051dc5f1dfab472669c98ad2d986dbfedb"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseGeometry.kt)" = "523c4ad72f444718935dfd222b21c131cd8e5269"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseInferenceRetry.kt)" = "0638c01da429c363f99a1969b8672788ed718b2d"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseLegacyReference.kt)" = "3cd89a40990a6e0c7f3d2c48f0d01f92552f406c"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseLowerReference.kt)" = "14eb26c468115ed5836ca97069f98b0baf1e8bf0"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseProfiles.kt)" = "4e3f04a65cd225572497326a9682ffa45dfc1aa9"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PosePrototype.kt)" = "d5cda00642b3fb0708e9b3209b2edb7de9c25032"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseReferenceSession.kt)" = "be8f6f927ec5beaa4140cd10528a13ac8b66b0dc"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseUpperReference.kt)" = "b067a22ccd39f41899e21f31a87dbb067ba61f95"
+          test "$(git hash-object resources/pose-profiles.json)" = "68c8f97e3b336b765eda0f35041b23547bd5aba0"
+          test "$(git hash-object resources/pose_landmarker_lite.task)" = "09576a930167d58ba3cd759a1521a1f7b159b0f2"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt)" = "f977e6a1281b7d0e4c9a9b7402d970cc485effa0"
+          grep -Fq 'reviewedNewCameraRoutes: Set<PoseRouteKey> = setOf(PoseRouteKey("bridge","side"))' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+          echo EXACT_ACTUAL_ANALYZER_PINS_ANDROID_BRIDGE_ONLY_SWIFT_EMPTY
+          echo EXACT_TREE_SOURCE_AND_RESOURCE_PARITY
+          node -e "const g=require('./migration/pose-golden-v1.json'); if(g.routeCases.length!==301 || g.routeCases.reduce((n,c)=>n+c.steps.length,0)!==1585 || new Set(g.routeCases.map(c=>c.id+'/'+c.view)).size!==61) process.exit(1); console.log('AUTHORED_301_CASES_1585_STATES_ALL_61_ROUTES')"
+      - name: Run independent authored fixture and registry checks
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          node --test migration/test-pose-profiles.mjs migration/test-pose-golden.mjs >"$RUNNER_TEMP/pose-parity-reference.log" 2>&1 || { echo "::error::Reference fixture/oracle check failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ pass 4" "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-reference.log"
+          echo SYNTHETIC_GOLDEN_AND_REFERENCE_REGISTRY_PASSED
+      - name: Run archived 107 pose regressions
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test old/unit-tests/pose*.test.js >"$RUNNER_TEMP/pose-parity-old.log" 2>&1 || { echo "::error::Archived pose regression failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ tests 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ pass 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-old.log"
+          echo ARCHIVED_107_POSE_REGRESSIONS_PASSED
+          (cd old && node --test unit-tests/warmups.test.js) >"$RUNNER_TEMP/pose-parity-warmups.log" 2>&1 || { echo "::error::Existing warmup regression failed"; exit 1; }
+          grep -qx "ℹ pass 2" "$RUNNER_TEMP/pose-parity-warmups.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-warmups.log"
+          echo EXISTING_WARMUP_REGRESSIONS_PASSED
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-reference.log" "$RUNNER_TEMP/pose-parity-old.log" "$RUNNER_TEMP/pose-parity-warmups.log"
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prefetch exact public Robolectric runtime SDK and verify Maven checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=15-robolectric-13954326-i7
+          path="org/robolectric/android-all-instrumented/$v"
+          name="android-all-instrumented-$v"
+          host=https://maven-central.storage-download.googleapis.com/maven2
+          dst="$HOME/.m2/repository/$path"
+          mkdir -p "$dst"
+          for ext in jar pom; do
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 120 "$host/$path/$name.$ext" -o "$dst/$name.$ext.tmp"
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 30 "$host/$path/$name.$ext.sha1" -o "$dst/$name.$ext.sha1.tmp"
+            expected="$(tr -d '[:space:]' < "$dst/$name.$ext.sha1.tmp")"
+            [[ "$expected" =~ ^[0-9A-Fa-f]{40}$ ]]
+            test "$(sha1sum "$dst/$name.$ext.tmp" | awk '{print $1}')" = "${expected,,}"
+            if [ "$ext" = jar ]; then
+              test "${expected,,}" = d684f4e55d30465793a4a9e783f50266097b84df
+              test "$(stat -c %s "$dst/$name.$ext.tmp")" = 200643142
+            fi
+            mv "$dst/$name.$ext.tmp" "$dst/$name.$ext"
+            mv "$dst/$name.$ext.sha1.tmp" "$dst/$name.$ext.sha1"
+          done
+          echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
+          echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
+      - name: Native debug compile and all JVM/Robolectric tests (aggregate only)
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest >"$RUNNER_TEMP/pose-parity-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, xml.etree.ElementTree as ET, re, os
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          allow={'WarmupTest','LaunchTest','TrainingTest','PoseTest','WarmupReadyUiTest','PoseProfilesTest','PoseGoldenTest','PoseInferenceRetryTest','ChairSideSelectionTest','PoseCameraPolicyTest','PoseCameraPolicyUiTest','WorkoutControlsTest','BridgeCameraUiTest','ChairGapObservationTest','ReferenceFinishSnapshotUiTest','ReviewedWeightedCameraUiTest','ReviewedWeightedCameraPrefillUiTest'}
+          counts={}
+          for f in pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              a=ET.parse(f).getroot()
+              for k in totals: totals[k]+=int(a.attrib.get(k,0))
+              cls=a.attrib.get('name','').split('.')[-1]
+              if cls in allow:
+                  counts[cls]=int(a.attrib.get('tests',0))
+                  print('KNOWN_TEST_CLASS',cls,[(k,a.attrib.get(k,'0')) for k in totals])
+                  for t in a.findall('testcase'):
+                      if t.find('failure') is not None or t.find('error') is not None:
+                          method=t.attrib.get('name','')
+                          if re.fullmatch(r'[A-Za-z0-9_]{1,120}',method): print('KNOWN_TEST_FAILURE',cls,method)
+                          if cls in ('PoseCameraPolicyUiTest','BridgeCameraUiTest','ReferenceFinishSnapshotUiTest','ReviewedWeightedCameraUiTest','ReviewedWeightedCameraPrefillUiTest'):
+                              f=t.find('failure')
+                              if f is None: f=t.find('error')
+                              for line in (f.text or '').splitlines():
+                                  m=re.search(r'(?:PoseCameraPolicyUiTest|BridgeCameraUiTest|ReferenceFinishSnapshotUiTest|ReviewedWeightedCameraUiTest|ReviewedWeightedCameraPrefillUiTest)\.kt:(\d+)',line)
+                                  if m: print('ROTATION_FAILURE_SOURCE_LINE',m.group(1))
+          print('KOTLIN_NATIVE_TEST_AGGREGATE',totals,'gradle_exit',sys.argv[1])
+          data=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-parity-kotlin.log').read_text(errors='replace')
+          if int(sys.argv[1]):
+              patterns={'compile':'compilation error|compileDebugKotlin.*FAILED|unresolved reference','dependency':'could not resolve|could not download','network':'timed out|connection reset','sdk':'SDK location not found|license.*not accepted','test':'there were failing tests','resource':'no space left|daemon.*disappeared'}
+              print('NATIVE_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in patterns.items() if re.search(v,data,re.I)) or 'unclassified')
+              for line in data.splitlines():
+                  if not line.startswith('e: '):continue
+                  m=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseLowerReference|PoseCoreReference|PoseUpperReference|PoseReferenceSession|PoseCameraPolicy|Camera|MainActivity|Pose|ChairGapObservationTest|PoseProfilesTest|PoseGoldenTest|ReferenceFinishSnapshotUiTest|ReviewedWeightedCameraUiTest|ReviewedWeightedCameraPrefillUiTest)\.kt:(\d+):(\d+)',line)
+                  if m:print('KOTLIN_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+              sys.exit(1)
+          if totals['tests']!=63 or totals['failures'] or totals['errors'] or totals['skipped'] or counts.get('PoseProfilesTest')!=2 or counts.get('PoseGoldenTest')!=4 or counts.get('PoseInferenceRetryTest')!=5 or counts.get('ChairSideSelectionTest')!=6 or counts.get('PoseCameraPolicyTest')!=7 or counts.get('PoseCameraPolicyUiTest')!=1 or counts.get('WorkoutControlsTest')!=3 or counts.get('WarmupReadyUiTest')!=2 or counts.get('BridgeCameraUiTest')!=2 or counts.get('ReferenceFinishSnapshotUiTest')!=2 or counts.get('ReviewedWeightedCameraUiTest')!=3 or counts.get('ReviewedWeightedCameraPrefillUiTest')!=5 or counts.get('ChairGapObservationTest')!=3:sys.exit(1)
+          PY
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PY'
+          import json, pathlib, zipfile
+          root=pathlib.Path('../resources')
+          with zipfile.ZipFile('app/build/outputs/apk/debug/app-debug.apk') as z:
+              for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+                  assert z.read('assets/'+p)==(root/p).read_bytes()
+              assert 'assets/pose-golden-v1.json' not in z.namelist()
+              assets=[f for f in root.rglob('*') if f.is_file()]
+              assert len(assets)==401
+              for f in assets: assert z.read('assets/'+f.relative_to(root).as_posix())==f.read_bytes()
+              print('ANDROID_CURRENT_PACKAGED_RESOURCES',len(assets))
+          print('ANDROID_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          echo KOTLIN_NATIVE_DEBUG_AND_ALL_TESTS_PASSED
+      - name: Remove private source, APK, screenshots and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-kotlin.log"
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - name: Run Foundation baseline and shared native pose fixture parity
+        run: |
+          set -euo pipefail
+          cd private-app
+          ulimit -c 0
+          ./swift/check.sh >"$RUNNER_TEMP/pose-parity-swift-baseline.log" 2>&1 || { echo SWIFT_FOUNDATION_BASELINE_FAILED; exit 1; }
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/pose-parity-swift-golden.log" 2>&1 || { echo SWIFT_GOLDEN_FOUNDATION_FAILED; exit 1; }
+          grep -qx "SWIFT_CAMERA_RETRY_FIVE_CASES_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "SWIFT_ALL_15_WARMUPS_REACHABLE_75_EXACT_WEBP_PAIRS_AND_24_FRAME_MATH_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "SWIFT_LIVE_CONTROLS_STATE_AND_WAKE_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "SWIFT_CHAIR_SIDE_SIX_CASES_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "SWIFT_CHAIR_GAP_SYNTHETIC_TEN_SCENARIOS_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          echo SWIFT_CHAIR_GAP_SYNTHETIC_TEN_SCENARIOS_PASSED
+          grep -qx "PURE_REFERENCE_SESSION_VIEW_AND_SIDE_SWITCH_PASSED" "$RUNNER_TEMP/pose-parity-swift-golden.log"
+          grep -qx "INACTIVE_CAMERA_POLICY_AND_FEED_GENERATION_PASSED" "$RUNNER_TEMP/pose-parity-swift-golden.log"
+          grep -qx "SWIFT_REVIEWED_CAMERA_RECORD_PERMIT_CONTRACT_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "SWIFT_CAMERA_RECORD_PERMIT_POLICY_PASSED" "$RUNNER_TEMP/pose-parity-swift-golden.log"
+          grep -qx SWIFT_ASSET_ROOT_NEW_LEGACY_NO_MIX_AND_ALL_LOADER_PATHS_PASSED "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx SWIFT_REFERENCE_FINISH_DRAINED_ACTUAL_SESSION_EXACTLY_ONCE_STALE_OFFSET_BOUNDS_PASSED "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx SWIFT_SIMULATOR_ONLY_CPU_DEVICE_GPU_DEFAULT_POLICY_PASSED "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          echo SWIFT_REFERENCE_FINISH_TARGETED_GREEN
+          echo SWIFT_ASSET_RESOLVER_PASSED
+          echo SWIFT_INACTIVE_REVIEWED_RECORD_PERMIT_PASSED
+          echo SWIFT_INACTIVE_CAMERA_POLICY_SESSION_AND_BASELINE_PASSED
+      - name: Prepare XcodeGen and CocoaPods
+        run: |
+          set -euo pipefail
+          brew install xcodegen >"$RUNNER_TEMP/pose-parity-swift-brew.log" 2>&1 || { echo XCODEGEN_INSTALL_FAILED; exit 1; }
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/pose-parity-swift-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/pose-parity-swift-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+      - name: Compile unsigned iOS target with packaged reference asset
+        run: |
+          set -euo pipefail
+          cd private-app/swift
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/replab-pose-parity-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/pose-parity-swift-build.log" 2>&1 || { echo SWIFT_UI_BUILD_FAILED; exit 1; }
+          python3 - <<'PY'
+          import json, pathlib, os
+          root=pathlib.Path('../resources')
+          packaged=pathlib.Path(os.environ['RUNNER_TEMP'])/'replab-pose-parity-derived/Build/Products/Debug-iphoneos/RepLab.app/RepLabAssets/resources'
+          for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+              assert (packaged/p).read_bytes()==(root/p).read_bytes()
+          assert not (packaged/'pose-golden-v1.json').exists()
+          assets=[f for f in root.rglob('*') if f.is_file()]
+          assert len(assets)==401
+          for f in assets: assert (packaged/f.relative_to(root)).read_bytes()==f.read_bytes()
+          print('IOS_CURRENT_PACKAGED_RESOURCES',len(assets))
+          print('IOS_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          python3 check-package.py "$RUNNER_TEMP/replab-pose-parity-derived/Build/Products/Debug-iphoneos/RepLab.app" | tee "$RUNNER_TEMP/pose-parity-swift-package.log"
+          grep -qx 'IOS_NONRESERVED_BUNDLE_AND_EXACT_PACKAGED_RESOURCE_FILES 401' "$RUNNER_TEMP/pose-parity-swift-package.log"
+          echo UNSIGNED_IOS_BUILD_PASSED
+      - name: Emit only allowlisted diagnostic categories
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, os, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('baseline','golden','build','pods','gen','brew'):
+              f=root/('pose-parity-swift-'+name+'.log')
+              if not f.exists(): continue
+              data=f.read_text(errors='replace')
+              flags={'compiler':'error:','precondition':'Precondition failed|Assertion failed','scope':'cannot find.*in scope','member':'has no member','type':'cannot convert|cannot assign|does not conform|cannot infer','argument':'incorrect argument label|extra argument|missing argument','visibility':'inaccessible due','dependency':'could not resolve|unable to find a specification|could not find compatible versions','network':'timeout|timed out|connection reset','linker':'undefined symbols|linker command failed|framework not found'}
+              print('SWIFT_QA_'+name+':'+(','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified'))
+              for line in data.splitlines():
+                  if 'error:' not in line.lower(): continue
+                  loc=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseLowerReference|PoseCoreReference|PoseUpperReference|PoseReferenceSession|PoseCameraPolicy|Camera|MainActivity|Pose|Session|main)\.swift:(\d+):(\d+):',line)
+                  if loc:
+                      msg=line.split('error:',1)[-1]
+                      print('SWIFT_LOCATION',loc.group(1),loc.group(2),loc.group(3),','.join(k for k,v in flags.items() if re.search(v,msg,re.I)) or 'other')
+          PY
+      - name: Remove private source, derived data and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/replab-pose-parity-derived" "$RUNNER_TEMP"/pose-parity-swift-*.log
+  ios-simulator:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify exact candidate and asset location tests
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraPrefillUiTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraUiTest.kt migration/QA_NATIVE_WEIGHTED_CAMERA.md) <(git diff --name-only HEAD^ HEAD)
+          git diff --quiet HEAD^ HEAD -- resources old swift
+          test "$(git rev-parse HEAD:resources)" = "5774f8e4e8b2883b99e6b087583371f495bd98ac"
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+          status=0
+          ./swift/check.sh >"$RUNNER_TEMP/layout-fix-foundation.log" 2>&1 || status=$?
+          if [ "$status" != 0 ]; then
+              echo SWIFT_FOUNDATION_FAILED
+              python3 - <<'PY'
+          import pathlib,re,os
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/layout-fix-foundation.log').read_text(errors='replace')
+          for l in s.splitlines():
+              m=re.search(r'(AssetLocation|main|RepLabApp|Camera)\.swift:(\d+):(\d+):',l)
+              if m and 'error:' in l:print('FOUNDATION_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+          print('FOUNDATION_PRECONDITION_FAILED',bool(re.search('Precondition failed|Assertion failed',s)))
+          PY
+              exit 1
+          fi
+          grep -qx SWIFT_ASSET_ROOT_NEW_LEGACY_NO_MIX_AND_ALL_LOADER_PATHS_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REVIEWED_CAMERA_RECORD_PERMIT_CONTRACT_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REFERENCE_FINISH_DRAINED_ACTUAL_SESSION_EXACTLY_ONCE_STALE_OFFSET_BOUNDS_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_SIMULATOR_ONLY_CPU_DEVICE_GPU_DEFAULT_POLICY_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/layout-fix-golden.log" 2>&1 || { echo SWIFT_GOLDEN_FAILED; exit 1; }
+          grep -qx INACTIVE_CAMERA_POLICY_AND_FEED_GENERATION_PASSED "$RUNNER_TEMP/layout-fix-golden.log"
+          echo SWIFT_ASSET_RESOLVER_AND_PRIOR_BASELINE_GOLDEN_PASSED
+      - name: Build exact full app unsigned for simulator
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen >"$RUNNER_TEMP/layout-fix-brew.log" 2>&1
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/layout-fix-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/layout-fix-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+          grep -Fq 'MediaPipeTasksVision (0.10.35)' Podfile.lock
+          status=0
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath "$RUNNER_TEMP/layout-fix-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/layout-fix-build.log" 2>&1 || status=$?
+          if [ "$status" != 0 ];then
+              echo IOS_SIMULATOR_BUILD_FAILED
+              python3 - <<'PY'
+          import pathlib,re,os
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/layout-fix-build.log').read_text(errors='replace')
+          for l in s.splitlines():
+              m=re.search(r'(AssetLocation|RepLabApp|Camera|Session)\.swift:(\d+):(\d+):',l)
+              if m and 'error:' in l:print('BUILD_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+          PY
+              exit 1
+          fi
+          app="$RUNNER_TEMP/layout-fix-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          python3 check-package.py "$app" | tee "$RUNNER_TEMP/layout-fix-package.log"
+          grep -qx 'IOS_NONRESERVED_BUNDLE_AND_EXACT_PACKAGED_RESOURCE_FILES 401' "$RUNNER_TEMP/layout-fix-package.log"
+          echo IOS_FULL_SOURCE_SIMULATOR_PACKAGE_EXACT
+      - name: Host Foundation verifies actual assembled bundle identity and select simulator
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/layout-fix-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          cat >"$RUNNER_TEMP/layout-fix-identity.swift" <<'SWIFT'
+          import Foundation
+          let url=URL(fileURLWithPath:CommandLine.arguments[1])
+          let bundle=Bundle(url:url)
+          precondition(bundle?.bundleIdentifier=="at.persie0.replab")
+          print("HOST_FOUNDATION_BUNDLE_IDENTIFIER_EXPECTED")
+          SWIFT
+          swift "$RUNNER_TEMP/layout-fix-identity.swift" "$app"
+          xcrun simctl list devices available -j >"$RUNNER_TEMP/layout-fix-devices.json"
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['RUNNER_TEMP']+'/layout-fix-devices.json'))['devices']
+          choices=[(runtime,x) for runtime,devs in d.items() for x in devs if x.get('isAvailable',True) and x.get('name','').startswith('iPhone')]
+          assert choices
+          runtime,x=choices[-1]
+          print('SELECTED_IPHONE_SIMULATOR',x['name'],runtime)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('LAYOUT_SIM_UDID='+x['udid']+'\n')
+          PY
+      - name: Install and launch exact production simulator app; recognize catalog-driven screen only
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/layout-fix-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          xcrun simctl boot "$LAYOUT_SIM_UDID" >"$RUNNER_TEMP/layout-fix-boot.log" 2>&1 || true
+          xcrun simctl bootstatus "$LAYOUT_SIM_UDID" -b >>"$RUNNER_TEMP/layout-fix-boot.log" 2>&1 || { echo SIMULATOR_BOOT_FAILED; exit 1; }
+          xcrun simctl install "$LAYOUT_SIM_UDID" "$app" >"$RUNNER_TEMP/layout-fix-install.log" 2>&1 || { echo SIMULATOR_INSTALL_FAILED; exit 1; }
+          echo EXACT_FULL_PRODUCTION_SIMULATOR_INSTALL_PASSED
+          xcrun simctl launch "$LAYOUT_SIM_UDID" at.persie0.replab >"$RUNNER_TEMP/layout-fix-launch.log" 2>&1 || { echo SIMULATOR_LAUNCH_FAILED; exit 1; }
+          echo EXACT_FULL_PRODUCTION_SIMULATOR_LAUNCH_PASSED
+          cat >"$RUNNER_TEMP/layout-fix-screen.swift" <<'SWIFT'
+          import Foundation
+          import Vision
+          let url=URL(fileURLWithPath:CommandLine.arguments[1])
+          let request=VNRecognizeTextRequest()
+          request.recognitionLevel = .accurate
+          try VNImageRequestHandler(url:url).perform([request])
+          let s=(request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:" ").lowercased()
+          let bad=s.contains("catalog could not be loaded")
+          let intro=s.contains("supersets save time") && (s.contains("skip intro") || s.contains("set up training"))
+          print("CATALOG_DRIVEN_INTRO_RECOGNIZED",intro,"CATALOG_ERROR_VISIBLE",bad)
+          exit(intro && !bad ? 0 : 1)
+          SWIFT
+          status=1
+          for i in $(seq 1 6); do
+              sleep 3
+              xcrun simctl io "$LAYOUT_SIM_UDID" screenshot "$RUNNER_TEMP/layout-fix-screen.png" >"$RUNNER_TEMP/layout-fix-screen.log" 2>&1 || continue
+              status=0
+              swift "$RUNNER_TEMP/layout-fix-screen.swift" "$RUNNER_TEMP/layout-fix-screen.png" || status=$?
+              if [ "$status" = 0 ]; then break; fi
+          done
+          test "$status" = 0
+          echo ACTUAL_EXACT_PRODUCTION_SIMULATOR_CATALOG_STARTUP_PASSED_NOT_PHYSICAL
+      - name: Remove simulator and private checkout without upload
+        if: always()
+        run: |
+          if [ -n "${LAYOUT_SIM_UDID:-}" ]; then
+              xcrun simctl terminate "$LAYOUT_SIM_UDID" at.persie0.replab >/dev/null 2>&1 || true
+              xcrun simctl uninstall "$LAYOUT_SIM_UDID" at.persie0.replab >/dev/null 2>&1 || true
+              xcrun simctl shutdown "$LAYOUT_SIM_UDID" >/dev/null 2>&1 || true
+          fi
+          rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP"/layout-fix-*
