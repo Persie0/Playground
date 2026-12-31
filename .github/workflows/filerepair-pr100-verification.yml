@@ -1,0 +1,69 @@
+name: FileRepair PR100 private-source Rust verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-pr100-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr100-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: af4b47698fcf0a2c1643093e14f4acdd12229504
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and toolchain
+        working-directory: source
+        run: |
+          test "$(git rev-parse HEAD)" = af4b47698fcf0a2c1643093e14f4acdd12229504
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup run 1.100.1 rustc --version
+      - name: Verify actual scoped Rust regression and full suite
+        working-directory: source/rust_repair_bridge/rust
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+        shell: bash
+        run: |
+          set +e
+          rustup run 1.100.1 cargo test --locked large_sqlite_header_repair_preserves_complete_database_without_blanket_cap > "$RUNNER_TEMP/fr100-focused.log" 2>&1
+          frc=$?
+          rustup run 1.100.1 cargo test --locked hourly_restores_single_bit_png_compressed_payload > "$RUNNER_TEMP/fr100-payload.log" 2>&1
+          prc=$?
+          python3 -m unittest discover -s ../../tools -p test_verify_repair_regressions.py > "$RUNNER_TEMP/fr100-guard-tests.log" 2>&1
+          grc=$?
+          rustup run 1.100.1 cargo test --locked --all-targets > "$RUNNER_TEMP/fr100-full.log" 2>&1
+          trc=$?
+          set -e
+          echo "Rust SQLite/payload/full exit codes: $frc/$prc/$trc; guard unit exit: $grc"
+          grep -E '^test result: (ok|FAILED)\.' "$RUNNER_TEMP/fr100-focused.log" "$RUNNER_TEMP/fr100-payload.log" "$RUNNER_TEMP/fr100-full.log" | sed -E 's#^.*:test result:#test result:#' || true
+          grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr100-focused.log" "$RUNNER_TEMP/fr100-payload.log" "$RUNNER_TEMP/fr100-full.log" | sed -E 's#^.*:error#error#' | sort -u || true
+          python3 - <<'PY'
+          import os, pathlib, re, hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          focused=(root/'fr100-focused.log').read_text(errors='replace')
+          payload=(root/'fr100-payload.log').read_text(errors='replace')
+          full=(root/'fr100-full.log').read_text(errors='replace')
+          assert re.search(r'test result: ok\. 1 passed; 0 failed',focused), 'Expected focused large SQLite header regression'
+          assert re.search(r'test result: ok\. 1 passed; 0 failed',payload), 'Expected focused compressed payload regression'
+          for failed in re.findall(r'^test ([A-Za-z0-9_:]+) \.\.\. FAILED$', full, flags=re.M):
+              print('Failed regression ID SHA256:',hashlib.sha256(failed.encode()).hexdigest())
+          rows=re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;',full)
+          sums=[sum(int(r[i]) for r in rows) for i in range(3)]
+          print('Rust total passed/failed/ignored:',*sums)
+          assert sums[0]>=684 and sums[1]==0, 'Expected full new Rust suite'
+          PY
+          grep -E '^Ran [0-9]+ tests? in |^OK$' "$RUNNER_TEMP/fr100-guard-tests.log" || true
+          python3 ../../tools/verify_repair_regressions.py "$RUNNER_TEMP/fr100-full.log"
+          test "$frc" = 0 && test "$prc" = 0 && test "$grc" = 0 && test "$trc" = 0
