@@ -1,0 +1,330 @@
+name: ScienceWorkout integrated iOS simulator Bridge callbacks (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-bridge-integrated-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-bridge-integrated.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: fcadb6b90edfa5c171e362c21b39625b1f4b2b7a
+  APP_TREE: a9f8205723490e317082369edc7aa79365cce4bd
+jobs:
+  ios-sim:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private native source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 1
+      - name: Verify source and model; prepare private scratch only
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          grep -Fq "pod 'MediaPipeTasksVision', '0.10.35'" private-app/swift/Podfile
+          test "$(shasum -a 256 private-app/resources/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' private-app/swift/RepLab/PoseCameraPolicy.swift
+          test "$(git -C private-app hash-object swift/RepLab/Camera.swift)" = "564ccc07bddc368a27d8624527bfa9984c324988"
+          mkdir -p "$RUNNER_TEMP/bridge-ios-integrated/Sources" "$RUNNER_TEMP/bridge-ios-integrated/Inputs" "$RUNNER_TEMP/bridge-ios-integrated/resources"
+          cp private-app/swift/RepLab/Pose*.swift "$RUNNER_TEMP/bridge-ios-integrated/Sources/"
+          cp private-app/resources/pose_landmarker_lite.task private-app/resources/pose-profiles.json "$RUNNER_TEMP/bridge-ios-integrated/resources/"
+          echo EXACT_PRIVATE_IOS_REFERENCE_SOURCES_NO_LIVE_ACTIVATION
+      - name: Retrieve exact rights-cleared silent video and prepare identical actual source frames
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ffmpeg >/dev/null || brew install ffmpeg >"$RUNNER_TEMP/bridge-ios-ffmpeg.log" 2>&1
+          command -v ffprobe >/dev/null
+          url='https://upload.wikimedia.org/wikipedia/commons/8/88/%EB%88%84%EC%9B%8C%EC%84%9C_%ED%95%98%EB%8A%94_%ED%9E%99%EC%9A%B4%EB%8F%99_7%EB%B6%84_%EB%94%B0%EB%9D%BC%ED%95%98%EA%B8%B0(Lying_hip-up_workout).webm'
+          # Shim official CC BY3 silent video; checksum and sole video stream are mandatory.
+          curl --fail --location --retry 2 --silent --show-error -A 'ScienceWorkout-QA/1.0 (licensed exercise replay; no redistribution)' -o "$RUNNER_TEMP/bridge-ios-source.webm" "$url" >"$RUNNER_TEMP/bridge-ios-fetch.log" 2>&1 || { echo AUTHORIZED_SOURCE_FETCH_FAILED; exit 1; }
+          test "$(wc -c <"$RUNNER_TEMP/bridge-ios-source.webm" | tr -d ' ')" = 71993525
+          test "$(shasum -a 256 "$RUNNER_TEMP/bridge-ios-source.webm" | awk '{print $1}')" = 799a859925b73ab110db489c84a3822e548cca599a64c9b3c8b6d2e505d1c94f
+          ffprobe -v error -show_streams -of json "$RUNNER_TEMP/bridge-ios-source.webm" >"$RUNNER_TEMP/bridge-ios-streams.json"
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['RUNNER_TEMP']+'/bridge-ios-streams.json'))['streams']
+          assert len(d)==1 and d[0]['codec_type']=='video'
+          assert (d[0]['width'],d[0]['height'],d[0]['r_frame_rate'])==(1920,1080,'30000/1001')
+          print('VERIFIED_AUTHORIZED_SILENT_SINGLE_VIDEO_SOURCE')
+          PY
+          ffprobe -v error -select_streams v:0 -show_entries frame=best_effort_timestamp_time -of json "$RUNNER_TEMP/bridge-ios-source.webm" >"$RUNNER_TEMP/bridge-ios-pts.json"
+          ffmpeg -hide_banner -loglevel error -threads 1 -filter_complex_threads 1 -i "$RUNNER_TEMP/bridge-ios-source.webm" -an -filter_complex "[0:v]select='gte(t,41.6)*lt(t,53.3)',crop=1300:620:290:420,scale=650:310,split=2[n][x];[x]hflip[m]" -map '[n]' -pix_fmt bgra -fps_mode passthrough -f rawvideo "$RUNNER_TEMP/bridge-ios-integrated/Inputs/normal.bgra" -map '[m]' -pix_fmt bgra -fps_mode passthrough -f rawvideo "$RUNNER_TEMP/bridge-ios-integrated/Inputs/mirror.bgra" >"$RUNNER_TEMP/bridge-ios-extract.log" 2>&1
+          python3 - <<'PY'
+          import os,pathlib,json,decimal
+          Decimal=decimal.Decimal; tmp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          pts=[Decimal(f['best_effort_timestamp_time']) for f in json.loads((tmp/'bridge-ios-pts.json').read_text())['frames'] if 'best_effort_timestamp_time' in f]
+          selected=[p for p in pts if Decimal('41.6')<=p<Decimal('53.3')]
+          assert len(selected)==351
+          root=tmp/'bridge-ios-integrated/Inputs'
+          for name in ['normal.bgra','mirror.bgra']:
+              assert (root/name).stat().st_size==351*650*310*4
+          manifest=[{'ns':int((t-Decimal('41.6'))*Decimal(1000000000))} for t in selected]
+          assert all(a['ns']<b['ns'] for a,b in zip(manifest,manifest[1:]))
+          (root/'manifest.json').write_text(json.dumps(manifest))
+          print('EXACT_351_ACTUAL_SOURCE_NORMAL_AND_PIXEL_MIRROR_BGRA_PTS')
+          PY
+      - name: Build exact production-body test-only simulator app
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen >"$RUNNER_TEMP/bridge-ios-brew.log" 2>&1
+          python3 - <<'PY'
+          import pathlib,hashlib,os
+          src=pathlib.Path('private-app/swift/RepLab/Camera.swift').read_text()
+          prefix=src[:src.index('\nprivate final class PoseMonitor:')]
+          start=prefix.index('  func captureOutput(')
+          body_start=prefix.index('  ) {',start)+len('  ) {')
+          body_end=prefix.rindex('\n  }\n}')
+          body=prefix[body_start:body_end]
+          needle='''        referenceState=referenceSession.update(PoseFrame(width:Int(size.width),height:Int(size.height),
+                    personCount:poses.count,landmarks:landmarks),time)'''
+          # YAML heredoc removes its common indentation; use the exact source marker instead.
+          needle='        referenceState=referenceSession.update(PoseFrame(width:Int(size.width),height:Int(size.height),\n          personCount:poses.count,landmarks:landmarks),time)'
+          hook='\n        observe(PoseFrame(width:Int(size.width),height:Int(size.height),personCount:poses.count,landmarks:landmarks),time,referenceState!)'
+          assert body.count(needle)==1
+          observed=body.replace(needle,needle+hook,1)
+          assert observed.replace(hook,'',1)==body
+          print('EXACT_CAMERA_PROCESSING_BODY_SHA256',hashlib.sha256(body.encode()).hexdigest())
+          print('QA_OBSERVER_ADDITION_REMOVES_TO_EXACT_PRODUCTION_BODY')
+          target=pathlib.Path(os.environ['RUNNER_TEMP'])/'bridge-ios-integrated/Sources/CameraFeedQA.swift'
+          target.write_text(prefix+'\nfileprivate extension CameraFeed {\n  func qaCapture(_ buffer:CMSampleBuffer, observe:(PoseFrame,Int,PoseMovementState)->Void) {'+observed+'\n  }\n  func qaForceCPU(){gpu=false}\n  var qaGPU:Bool{gpu}\n  var qaOldCount:Int{counter.count}\n}\n')
+          PY
+          cd "$RUNNER_TEMP/bridge-ios-integrated"
+          cat > project.yml <<'EOF'
+          name: PoseIntegrated
+          targets:
+            PoseIntegrated:
+              type: application
+              platform: iOS
+              deploymentTarget: "16.0"
+              sources:
+                - Sources
+                - path: resources
+                  type: folder
+                  buildPhase: resources
+              settings:
+                PRODUCT_BUNDLE_IDENTIFIER: at.persie0.replab.qa.bridgeintegrated
+                SWIFT_VERSION: "5.0"
+                GENERATE_INFOPLIST_FILE: YES
+                INFOPLIST_KEY_UILaunchScreen_Generation: YES
+          EOF
+          cat > Podfile <<'EOF'
+          platform :ios, '16.0'
+          target 'PoseIntegrated' do
+            pod 'MediaPipeTasksVision', '0.10.35'
+          end
+          EOF
+          cat >> Sources/CameraFeedQA.swift <<'EOF'
+
+          enum IntegratedBridgeQA {
+            private struct FrameRow:Decodable{let ns:Int64}
+            private struct Scenario{
+              let name:String,mirror:Bool,cpu:Bool,shift:Int64,partial:Bool
+            }
+            private enum TestError:Error{case input,buffer,session}
+            private static let width=650,height=310
+            private static var frameBytes:Int{width*height*4}
+            private static func buffer(_ raw:Data,_ index:Int,_ ns:Int64)throws->CMSampleBuffer{
+              var pixel:CVPixelBuffer?
+              let attrs:[String:Any]=[kCVPixelBufferCGImageCompatibilityKey as String:true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey as String:true,
+                kCVPixelBufferIOSurfacePropertiesKey as String:[:]]
+              guard CVPixelBufferCreate(kCFAllocatorDefault,width,height,kCVPixelFormatType_32BGRA,attrs as CFDictionary,&pixel)==kCVReturnSuccess,
+                let p=pixel else{throw TestError.buffer}
+              guard CVPixelBufferLockBaseAddress(p,[])==kCVReturnSuccess else{throw TestError.buffer}
+              guard let base=CVPixelBufferGetBaseAddress(p) else{CVPixelBufferUnlockBaseAddress(p,[]);throw TestError.buffer}
+              let stride=CVPixelBufferGetBytesPerRow(p)
+              raw.withUnsafeBytes{value in
+                let source=value.baseAddress!.advanced(by:index*frameBytes)
+                for y in 0..<height{memcpy(base.advanced(by:y*stride),source.advanced(by:y*width*4),width*4)}
+              }
+              CVPixelBufferUnlockBaseAddress(p,[])
+              var desc:CMVideoFormatDescription?
+              guard CMVideoFormatDescriptionCreateForImageBuffer(allocator:kCFAllocatorDefault,imageBuffer:p,formatDescriptionOut:&desc)==noErr,
+                let format=desc else{throw TestError.buffer}
+              var timing=CMSampleTimingInfo(duration:CMTime(value:1001,timescale:30000),
+                presentationTimeStamp:CMTime(value:ns,timescale:1000000000),decodeTimeStamp:.invalid)
+              var sample:CMSampleBuffer?
+              guard CMSampleBufferCreateReadyWithImageBuffer(allocator:kCFAllocatorDefault,imageBuffer:p,formatDescription:format,sampleTiming:&timing,sampleBufferOut:&sample)==noErr,
+                let result=sample else{throw TestError.buffer}
+              return result
+            }
+            static func run(input:URL,report:([[String:Any]],String)->Void)throws{
+              let resources=Bundle.main.resourceURL!.appendingPathComponent("resources")
+              let registry=try PoseReferenceRegistry(data:Data(contentsOf:resources.appendingPathComponent("pose-profiles.json")))
+              let rows=try JSONDecoder().decode([FrameRow].self,from:Data(contentsOf:input.appendingPathComponent("manifest.json")))
+              let normal=try Data(contentsOf:input.appendingPathComponent("normal.bgra"),options:.mappedIfSafe)
+              let mirror=try Data(contentsOf:input.appendingPathComponent("mirror.bgra"),options:.mappedIfSafe)
+              guard rows.count==351,normal.count==rows.count*frameBytes,mirror.count==normal.count else{throw TestError.input}
+              let scenarios=[
+                Scenario(name:"normal_cpu0",mirror:false,cpu:true,shift:0,partial:false),
+                Scenario(name:"normal_cpu1",mirror:false,cpu:true,shift:33366667,partial:false),
+                Scenario(name:"mirror_cpu0",mirror:true,cpu:true,shift:0,partial:false),
+                Scenario(name:"mirror_cpu1",mirror:true,cpu:true,shift:33366667,partial:false),
+                Scenario(name:"partial_normal_cpu",mirror:false,cpu:true,shift:0,partial:true),
+                Scenario(name:"normal_default",mirror:false,cpu:false,shift:0,partial:false),
+                Scenario(name:"mirror_default",mirror:true,cpu:false,shift:33366667,partial:false),
+                Scenario(name:"partial_mirror_default",mirror:true,cpu:false,shift:33366667,partial:true)
+              ]
+              var results=[[String:Any]]()
+              for sc in scenarios{
+                let key=PoseRouteKey(id:"bridge",view:"side")
+                let actual=try PoseReferenceSession(registry:registry,id:"bridge",limit:300,enabled:[key],requestedView:"side")
+                let direct=try PoseReferenceSession(registry:registry,id:"bridge",limit:300,enabled:[key],requestedView:"side")
+                guard actual.selectedView=="side",direct.selectedView=="side",actual.choices.map({$0.view})==["side"] else{throw TestError.session}
+                var callbacks=0,captures=0,unexpected=0,mismatch=0,ready=0,single=0,multiple=0,zero=0,firstIndex = -1
+                var events=[Int](),sourceEvents=[Int](),observedCount:Int?=nil
+                var finalOld = -1,finalSnapshot = -1,gpuAtEnd=false
+                let feed=CameraFeed("bridge",referenceSession:actual,guidance:"QA bridge side"){_,size,count,cue in
+                  callbacks+=1
+                  guard let expected=observedCount,size.width==650,size.height==310,
+                    !cue.hasPrefix("Camera unavailable") else{unexpected+=1;return}
+                  if count != expected {mismatch+=1}
+                }
+                let data=sc.mirror ? mirror:normal
+                try feed.queue.sync{
+                  if sc.cpu{feed.qaForceCPU()}
+                  for (i,row) in rows.enumerated(){
+                    if sc.partial && row.ns>=2100000000{break}
+                    observedCount=nil
+                    let sample=try buffer(data,i,row.ns+sc.shift)
+                    feed.qaCapture(sample){frame,time,state in
+                      captures+=1
+                      if firstIndex<0{firstIndex=i}
+                      observedCount=state.count
+                      if direct.update(frame,time) != state {mismatch+=1}
+                      if frame.personCount==1{single+=1}else if frame.personCount>1{multiple+=1}else{zero+=1}
+                      if state.ready{ready+=1}
+                      if state.accepted{events.append(time);sourceEvents.append(Int(row.ns/1000000))}
+                    }
+                  }
+                  finalOld=feed.qaOldCount
+                  gpuAtEnd=feed.qaGPU
+                }
+                feed.close{finalSnapshot=$0}
+                feed.queue.sync{}
+                let result:[String:Any]=["name":sc.name,"cpuRequested":sc.cpu,"gpuAtEnd":gpuAtEnd,"partial":sc.partial,
+                  "firstIndex":firstIndex,"captures":captures,"callbacks":callbacks,"unexpectedCallbacks":unexpected,"stateOrCallbackMismatch":mismatch,
+                  "single":single,"multiple":multiple,"zero":zero,"ready":ready,"count":actual.state.count,"directCount":direct.state.count,
+                  "events":events,"sourceEvents":sourceEvents,"snapshot":finalSnapshot,"oldCounter":finalOld]
+                results.append(result)
+                report(results,"running")
+              }
+              report(results,"ok")
+            }
+          }
+          EOF
+          cat > Sources/Smoke.swift <<'EOF'
+          import UIKit
+          import Foundation
+          @main final class AppDelegate:UIResponder,UIApplicationDelegate {
+            var window:UIWindow?
+            func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
+              let window=UIWindow(frame:UIScreen.main.bounds)
+              window.rootViewController=UIViewController()
+              window.makeKeyAndVisible()
+              self.window=window
+              DispatchQueue(label:"bridge.integrated.qa").async {
+                let docs=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+                var completed=[[String:Any]]()
+                func report(_ results:[[String:Any]],_ status:String){
+                  completed=results
+                  let obj:[String:Any]=["status":status,"cases":results,"path":"test_only_exact_production_processing_body_injected_samples_not_physical"]
+                  if let data=try? JSONSerialization.data(withJSONObject:obj,options:[.sortedKeys]){
+                    try? data.write(to:docs.appendingPathComponent("bridge-integrated-result.json"),options:.atomic)
+                  }
+                }
+                report([],"running")
+                do{try IntegratedBridgeQA.run(input:docs.appendingPathComponent("bridge-inputs"),report:report)}
+                catch{report(completed,"runtime_error")}
+              }
+              return true
+            }
+          }
+          EOF
+          xcodegen generate >"$RUNNER_TEMP/bridge-ios-gen.log" 2>&1 || { echo TEST_APP_XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/bridge-ios-pods.log" 2>&1 || { echo MEDIA_PIPE_POD_INSTALL_FAILED; exit 1; }
+          grep -Fq 'MediaPipeTasksVision (0.10.35)' Podfile.lock
+          xcrun simctl list devices available -j >"$RUNNER_TEMP/bridge-ios-devices.json"
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['RUNNER_TEMP']+'/bridge-ios-devices.json'))['devices']
+          choices=[(runtime,x) for runtime,devs in d.items() for x in devs if x.get('isAvailable',True) and x.get('name','').startswith('iPhone')]
+          assert choices
+          runtime,x=choices[-1]
+          print('SELECTED_IPHONE_SIMULATOR',x['name'],runtime)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('BRIDGE_SIM_UDID='+x['udid']+'\n')
+          PY
+          status=0
+          xcodebuild -workspace PoseIntegrated.xcworkspace -scheme PoseIntegrated -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath "$RUNNER_TEMP/bridge-ios-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/bridge-ios-build.log" 2>&1 || status=$?
+          if [ "$status" -ne 0 ]; then
+              echo TEST_APP_SIMULATOR_BUILD_FAILED
+              python3 - <<'PY'
+          import pathlib,os,re
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/bridge-ios-build.log').read_text(errors='replace')
+          for line in s.splitlines():
+              if 'error:' not in line: continue
+              m=re.search(r'(CameraFeedQA|Smoke|PoseReferenceSession|PoseCameraPolicy)\.swift:(\d+):(\d+):',line)
+              if m:print('INTEGRATED_COMPILER_LOCATION',m.group(1),m.group(2),m.group(3))
+          PY
+              exit 1
+          fi
+          echo TEST_ONLY_EXACT_BODY_SIMULATOR_BUILD_SUCCEEDED
+      - name: Run actual simulator CMSampleBuffer reference and callback proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "$BRIDGE_SIM_UDID" >"$RUNNER_TEMP/bridge-ios-boot.log" 2>&1 || true
+          xcrun simctl bootstatus "$BRIDGE_SIM_UDID" -b >>"$RUNNER_TEMP/bridge-ios-boot.log" 2>&1 || { echo SIMULATOR_BOOT_FAILED; exit 1; }
+          xcrun simctl install "$BRIDGE_SIM_UDID" "$RUNNER_TEMP/bridge-ios-derived/Build/Products/Debug-iphonesimulator/PoseIntegrated.app" >"$RUNNER_TEMP/bridge-ios-install.log" 2>&1 || { echo SIMULATOR_INSTALL_FAILED; exit 1; }
+          container=$(xcrun simctl get_app_container "$BRIDGE_SIM_UDID" at.persie0.replab.qa.bridgeintegrated data)
+          mkdir -p "$container/Documents/bridge-inputs"
+          cp "$RUNNER_TEMP/bridge-ios-integrated/Inputs/"* "$container/Documents/bridge-inputs/"
+          xcrun simctl launch "$BRIDGE_SIM_UDID" at.persie0.replab.qa.bridgeintegrated >"$RUNNER_TEMP/bridge-ios-launch.log" 2>&1 || { echo SIMULATOR_LAUNCH_FAILED; exit 1; }
+          result="$container/Documents/bridge-integrated-result.json"
+          for t in $(seq 1 300); do
+              if [ -f "$result" ] && python3 - "$result" <<'PY'
+          import json,sys
+          try: sys.exit(0 if json.load(open(sys.argv[1])).get('status')!='running' else 1)
+          except (ValueError,OSError):sys.exit(1)
+          PY
+              then break; fi
+              sleep 5
+          done
+          test -f "$result" || { echo SIMULATOR_INTEGRATED_RESULT_TIMEOUT; exit 1; }
+          python3 - "$result" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1]))
+          print('IOS_SIMULATOR_INTEGRATED_STATUS',d.get('status'))
+          cases=d.get('cases',[])
+          for c in cases: print('IOS_SIMULATOR_INTEGRATED_CASE',c)
+          if d.get('status')!='ok' or len(cases)!=8:sys.exit(1)
+          for c in cases:
+              expected=0 if c['partial'] else 3
+              assert c['count']==c['directCount']==c['snapshot']==expected
+              assert len(c['events'])==expected and c['oldCounter']==0
+              assert c['captures']==c['callbacks'] and c['unexpectedCallbacks']==c['stateOrCallbackMismatch']==0
+              assert c['single']>0 and c['captures']>0
+          p={c['name']:c for c in cases}
+          assert p['normal_cpu0']['firstIndex']!=p['normal_cpu1']['firstIndex']
+          assert p['mirror_cpu0']['firstIndex']!=p['mirror_cpu1']['firstIndex']
+          print('ACTUAL_IOS_SIMULATOR_INTEGRATED_ALL8_BRIDGE_CALLBACKS_PHASES_MIRRORS_PASSED_NOT_PHYSICAL')
+          PY
+      - name: Remove test-only app and all private media, source, derived products and raw logs
+        if: always()
+        run: |
+          if [ -n "${BRIDGE_SIM_UDID:-}" ]; then
+             xcrun simctl terminate "$BRIDGE_SIM_UDID" at.persie0.replab.qa.bridgeintegrated >/dev/null 2>&1 || true
+             xcrun simctl uninstall "$BRIDGE_SIM_UDID" at.persie0.replab.qa.bridgeintegrated >/dev/null 2>&1 || true
+             xcrun simctl shutdown "$BRIDGE_SIM_UDID" >/dev/null 2>&1 || true
+          fi
+          rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/bridge-ios-integrated" "$RUNNER_TEMP/bridge-ios-derived" "$RUNNER_TEMP"/bridge-ios-*
