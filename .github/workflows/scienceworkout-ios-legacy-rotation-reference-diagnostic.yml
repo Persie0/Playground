@@ -1,0 +1,180 @@
+name: ScienceWorkout exact counted iOS legacy rotation and current Stitch native gate (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-legacy-rotation-reference-diagnostic-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-legacy-rotation-reference-diagnostic.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: ae98ebc08f51a45c95aa3766972829776ab9978a
+  APP_BASE_SHA: c2494d34958de59b9eac0d207a54d30ea090f4f2
+  APP_TREE: dbcb212aef35f6885b260f1a2337f9539e9e509e
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact Swift scope, actual simulator replay tree pins, unchanged Android and archived source
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' migration/QA_NATIVE_IOS_LEGACY_ROTATION.md swift/RepLab/Camera.swift swift/RepLab/PoseCameraPolicy.swift swift/Tests/PoseParity/main.swift swift/Tests/main.swift) <(git diff --name-only HEAD^ HEAD)
+          test "$(git rev-parse HEAD:resources)" = "$(git rev-parse HEAD^:resources)"
+          echo "CURRENT_RESOURCE_TREE $(git rev-parse HEAD:resources)"
+          test "$(git rev-parse HEAD:resources)" = "$(git rev-parse HEAD^:resources)"
+          echo EXACT_CURRENT_PARENT_RESOURCE_TREE_UNCHANGED
+          python3 - <<'PY'
+          import pathlib,subprocess,hashlib
+          p='swift/RepLab/Camera.swift'
+          old_marker='\nfinal class PoseMonitor:'
+          new_marker=old_marker
+          old=subprocess.check_output(['git','show','HEAD^:'+p]).decode()
+          now=pathlib.Path(p).read_text()
+          assert old.count(old_marker)==1 and now.count(new_marker)==1
+          assert old.split(old_marker)[0] == now.split(new_marker)[0]
+          prefix=now[:now.index('\nfinal class PoseMonitor:')]
+          start=prefix.index('  func captureOutput(');body_start=prefix.index('  ) {',start)+len('  ) {')
+          body_end=prefix.rindex('\n  }\n}')
+          assert hashlib.sha256(prefix[body_start:body_end].encode()).hexdigest()=='4295f23eb5e274e96abe2ecb6af66b6aa5128cbe056d493f4d3938a4b4c64775'
+          print('EXACT_CAMERA_FEED_PROCESSING_MODEL_CLOSE_UNCHANGED')
+          PY
+          python3 - <<'PY'
+          import pathlib,subprocess
+          path='kotlin/app/src/main/java/at/persie0/replab/Camera.kt'
+          before=subprocess.check_output(['git','show','HEAD^:'+path]).decode();after=pathlib.Path(path).read_text()
+          def analyze(s):return s[s.index('    private fun analyze('):s.index('    fun setReferenceSide(')]
+          assert analyze(before)==analyze(after)
+          print('PRODUCTION_ACTUAL_ANDROID_ANALYZER_BODY_UNCHANGED')
+          PY
+          git diff --quiet HEAD^ HEAD -- old resources kotlin swift/RepLab/PoseInferenceRetry.swift
+          node migration/export.mjs | cmp - resources/catalog.json
+          node migration/export-pose-profiles.mjs | cmp - resources/pose-profiles.json
+          node migration/export-pose-golden.mjs | cmp - migration/pose-golden-v1.json
+          test "$(sha256sum resources/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+          node -e "const c=require('./resources/catalog.json'); if(c.warmupDedicatedIds.length!==15 || new Set(c.warmupDedicatedIds).size!==15 || c.warmupIds.length!==17 || c.warmupDedicatedIds.some(id=>!c.warmupIds.includes(id))) process.exit(1); console.log('ALL_15_DEDICATED_WARMUP_METADATA')"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/Camera.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/Camera.kt)" = "01bfa6c1919efc751032280321c39a5851f3d8bd"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/Pose.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/Pose.kt)" = "955af2a1da546b6de1b49613d5d20d388751021a"
+          echo 'CHECK_BLOB swift/RepLab/Pose.swift'
+          test "$(git hash-object swift/RepLab/Pose.swift)" = "5b0afc3cdac2ab0fe2cf9f05db1790d84ebfe2d6"
+          echo 'CHECK_BLOB swift/RepLab/Camera.swift'
+          test "$(git hash-object swift/RepLab/Camera.swift)" = "78b54dc38941ffe84cab76cf3428cbc28f48c2e0"
+          echo 'CHECK_BLOB swift/RepLab/PoseCameraPolicy.swift'
+          test "$(git hash-object swift/RepLab/PoseCameraPolicy.swift)" = "e125ca52f60ac9daa7743d21010c014aa013ccfe"
+          echo 'CHECK_BLOB swift/RepLab/RepLabApp.swift'
+          test "$(git hash-object swift/RepLab/RepLabApp.swift)" = "85477f081b6dff1d10e60944f9f1ce77749d8dbb"
+          echo 'CHECK_BLOB swift/RepLab/Session.swift'
+          test "$(git hash-object swift/RepLab/Session.swift)" = "e46716755a1a6084bb2aa63382d38e7ea8d1d08b"
+          diff -u <(printf '%s\n' swift/RepLab/Pose.swift swift/RepLab/PoseCameraPolicy.swift swift/RepLab/PoseCoreReference.swift swift/RepLab/PoseCycle.swift swift/RepLab/PoseGeometry.swift swift/RepLab/PoseInferenceRetry.swift swift/RepLab/PoseLegacyReference.swift swift/RepLab/PoseLowerReference.swift swift/RepLab/PoseProfiles.swift swift/RepLab/PosePrototype.swift swift/RepLab/PoseReferenceSession.swift swift/RepLab/PoseUpperReference.swift) <(git ls-files 'swift/RepLab/Pose*.swift')
+          grep -Fq "pod 'MediaPipeTasksVision', '0.10.35'" swift/Podfile
+          echo 'CHECK_BLOB swift/RepLab/PoseProfiles.swift'
+          test "$(git hash-object swift/RepLab/PoseProfiles.swift)" = "240b6b658826d670be30e94905b839ebc375f522"
+          echo 'CHECK_BLOB swift/RepLab/PoseGeometry.swift'
+          test "$(git hash-object swift/RepLab/PoseGeometry.swift)" = "83c125c1ce8dd513840eebb1b11a3db61d56a916"
+          echo 'CHECK_BLOB swift/RepLab/PoseCycle.swift'
+          test "$(git hash-object swift/RepLab/PoseCycle.swift)" = "b646e414b442cdadd8923c0550d6a9e751ca9a26"
+          echo 'CHECK_BLOB swift/RepLab/PosePrototype.swift'
+          test "$(git hash-object swift/RepLab/PosePrototype.swift)" = "cccd4084ac5f123cbeeb94c8e16a587192230331"
+          echo 'CHECK_BLOB swift/RepLab/PoseLegacyReference.swift'
+          test "$(git hash-object swift/RepLab/PoseLegacyReference.swift)" = "01e6f70297bb298778f7637f1099f73b95f8f567"
+          echo 'CHECK_BLOB swift/RepLab/PoseLowerReference.swift'
+          test "$(git hash-object swift/RepLab/PoseLowerReference.swift)" = "36907cc91dee0482ee5495313e66dd50313a1b9b"
+          echo 'CHECK_BLOB swift/RepLab/PoseCoreReference.swift'
+          test "$(git hash-object swift/RepLab/PoseCoreReference.swift)" = "c904e9c7d51f8c0e81a48ff0fc78b478818579e4"
+          echo 'CHECK_BLOB swift/RepLab/PoseUpperReference.swift'
+          test "$(git hash-object swift/RepLab/PoseUpperReference.swift)" = "cdb01023507c54d50bbeefce0b44315b8b2cd00a"
+          echo 'CHECK_BLOB swift/RepLab/PoseReferenceSession.swift'
+          test "$(git hash-object swift/RepLab/PoseReferenceSession.swift)" = "37b71c85c5949f710c4e3d5e9a297c5dc8719b39"
+          echo 'CHECK_BLOB swift/RepLab/PoseInferenceRetry.swift'
+          test "$(git hash-object swift/RepLab/PoseInferenceRetry.swift)" = "6f2e8c9c959a85d6bd0d0f39ac2e2a0921d451dd"
+          echo 'CHECK_BLOB swift/RepLab/AssetLocation.swift'
+          test "$(git hash-object swift/RepLab/AssetLocation.swift)" = "28166366d091712018b172f95f68307959062007"
+          python3 - <<'PY'
+          import pathlib,subprocess
+          p='swift/RepLab/PoseCameraPolicy.swift';old=subprocess.check_output(['git','show','HEAD^:'+p]).decode();now=pathlib.Path(p).read_text()
+          n="    func fixedSide(_ id:String,_ option:CameraRouteOption?)->Bool{"
+          assert old.count(n)==1 and now.count(n)==1
+          helper="    /// Carry only the existing single counted legacy side choice, not pose-only or\n    /// a prospective multi-view combination. The legacy counter remains SideCounter.\n    func managedLegacySide(_ id:String,_ option:CameraRouteOption)->Bool{\n        countedIDs.contains(id) && option.view==\"side\" && !option.reference && choices(id)==[option]\n    }\n"
+          assert old.replace(n,helper+n)==now
+          print("EXACT_REVIEWED_POLICY_UNCHANGED_LEGACY_ONLY_HELPER")
+          PY
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt)" = "d8ad64ef258e33c36234424de74f5e9b7c9c1ca5"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseCoreReference.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseCoreReference.kt)" = "e36e8b7a2d914e7b4019bde348de14af5f7ae13d"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseCycle.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseCycle.kt)" = "94245f051dc5f1dfab472669c98ad2d986dbfedb"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseGeometry.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseGeometry.kt)" = "523c4ad72f444718935dfd222b21c131cd8e5269"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseInferenceRetry.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseInferenceRetry.kt)" = "0638c01da429c363f99a1969b8672788ed718b2d"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseLegacyReference.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseLegacyReference.kt)" = "3cd89a40990a6e0c7f3d2c48f0d01f92552f406c"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseLowerReference.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseLowerReference.kt)" = "14eb26c468115ed5836ca97069f98b0baf1e8bf0"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseProfiles.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseProfiles.kt)" = "4e3f04a65cd225572497326a9682ffa45dfc1aa9"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PosePrototype.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PosePrototype.kt)" = "d5cda00642b3fb0708e9b3209b2edb7de9c25032"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseReferenceSession.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseReferenceSession.kt)" = "be8f6f927ec5beaa4140cd10528a13ac8b66b0dc"
+          echo 'CHECK_BLOB kotlin/app/src/main/java/at/persie0/replab/PoseUpperReference.kt'
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/PoseUpperReference.kt)" = "b067a22ccd39f41899e21f31a87dbb067ba61f95"
+          echo 'CHECK_BLOB resources/pose-profiles.json'
+          test "$(git hash-object resources/pose-profiles.json)" = "68c8f97e3b336b765eda0f35041b23547bd5aba0"
+          echo 'CHECK_BLOB resources/pose_landmarker_lite.task'
+          test "$(git hash-object resources/pose_landmarker_lite.task)" = "09576a930167d58ba3cd759a1521a1f7b159b0f2"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt)" = "146bd6a8d1f9656639ea34bac823bd34288371ee6"
+          echo 'CHECK_REVIEWED_POLICY kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt'
+          grep -Fq 'reviewedNewCameraRoutes: Set<PoseRouteKey> = setOf(PoseRouteKey("bridge","side"),PoseRouteKey("hammer","front"),PoseRouteKey("raise","front"))' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt
+          echo 'CHECK_REVIEWED_POLICY swift/RepLab/PoseCameraPolicy.swift'
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = [PoseRouteKey(id:"bridge",view:"side"),PoseRouteKey(id:"hammer",view:"front"),PoseRouteKey(id:"raise",view:"front")]' swift/RepLab/PoseCameraPolicy.swift
+          echo EXACT_ACTUAL_ANALYZER_PINS_ANDROID_AND_SWIFT_BRIDGE_WEIGHTED_FRONT_ONLY
+          echo EXACT_TREE_SOURCE_AND_RESOURCE_PARITY
+          node -e "const g=require('./migration/pose-golden-v1.json'); if(g.routeCases.length!==301 || g.routeCases.reduce((n,c)=>n+c.steps.length,0)!==1585 || new Set(g.routeCases.map(c=>c.id+'/'+c.view)).size!==61) process.exit(1); console.log('AUTHORED_301_CASES_1585_STATES_ALL_61_ROUTES')"
+      - name: Run independent authored fixture and registry checks
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          node --test migration/test-pose-profiles.mjs migration/test-pose-golden.mjs >"$RUNNER_TEMP/pose-parity-reference.log" 2>&1 || { echo "::error::Reference fixture/oracle check failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ pass 4" "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-reference.log"
+          echo SYNTHETIC_GOLDEN_AND_REFERENCE_REGISTRY_PASSED
+      - name: Run archived 107 pose regressions
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test old/unit-tests/pose*.test.js >"$RUNNER_TEMP/pose-parity-old.log" 2>&1 || { echo "::error::Archived pose regression failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ tests 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ pass 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-old.log"
+          echo ARCHIVED_107_POSE_REGRESSIONS_PASSED
+          (cd old && node --test unit-tests/warmups.test.js) >"$RUNNER_TEMP/pose-parity-warmups.log" 2>&1 || { echo "::error::Existing warmup regression failed"; exit 1; }
+          grep -qx "ℹ pass 2" "$RUNNER_TEMP/pose-parity-warmups.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-warmups.log"
+          echo EXISTING_WARMUP_REGRESSIONS_PASSED
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-reference.log" "$RUNNER_TEMP/pose-parity-old.log" "$RUNNER_TEMP/pose-parity-warmups.log"
