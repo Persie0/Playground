@@ -1,0 +1,83 @@
+name: ScienceWorkout iOS reviewed route record explicit red test (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-reviewed-record-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-reviewed-record-red.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 47b0cd43570f143c1d3fa19a44e0c695627f5f55
+  APP_TREE: d93cb3b90f285473f091bee3a1220546f020a4e3
+jobs:
+  red:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 1
+      - name: Verify exact source and run explicit red Finish Set contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          mkdir -p "$RUNNER_TEMP/bridge-record-red"
+          cat >"$RUNNER_TEMP/bridge-record-red/main.swift" <<'EOF'
+          import Foundation
+          let catalog=try JSONDecoder().decode(Catalog.self,from:Data(contentsOf:URL(fileURLWithPath:"resources/catalog.json")))
+          let registry=try PoseReferenceRegistry(data:Data(contentsOf:URL(fileURLWithPath:"resources/pose-profiles.json")))
+          let route=PoseRouteKey(id:"bridge",view:"side")
+          // Test-only injected reviewed option; production Swift allowlist remains empty.
+          let policy=PoseCameraPolicy(registry:registry,reviewed:[route])
+          guard let option=policy.selected("bridge","side"),option.reference,
+            let camera=try policy.create("bridge",option,300),camera.selectedView=="side" else{exit(2)}
+          func make(_ id:String)->(Trainer,UserDefaults,String){
+            let suite="bridge-record-red-"+UUID().uuidString
+            let storage=UserDefaults(suiteName:suite)!
+            let trainer=Trainer(catalog:catalog,storage:storage)
+            trainer.begin(Plan(name:"QA",minutes:10,score:"3",warm:60,blocks:[id+"|push|2|75"]))
+            trainer.work()
+            return (trainer,storage,suite)
+          }
+          let (old,oldStorage,oldSuite)=make("squat")
+          let oldToken=old.generation
+          old.record(oldToken,camera:3)
+          old.record(oldToken,camera:3)
+          guard old.log.count==1,old.log[0].number("reps")==3,old.log[0].text("method")=="camera" else{exit(3)}
+          oldStorage.removePersistentDomain(forName:oldSuite)
+          print("OLD_SIDE_RECORD_AND_DUPLICATE_GUARD_PASSED")
+          let (bridge,storage,suite)=make("bridge")
+          let token=bridge.generation
+          // The current CameraSet Finish path passes only the count to Trainer.record.
+          bridge.record(token,camera:3)
+          if bridge.log.isEmpty && bridge.screen=="work" && bridge.generation==token {
+            print("REVIEWED_BRIDGE_FINISH_CURRENT_RECORD_GUARD_REJECTED")
+            bridge.record(token)
+            guard bridge.log.count==1,bridge.log[0].text("method","manual")=="manual" else{exit(4)}
+            storage.removePersistentDomain(forName:suite)
+            print("MANUAL_FALLBACK_RETAINED")
+            exit(17)
+          }
+          storage.removePersistentDomain(forName:suite)
+          exit(5)
+          EOF
+          cd private-app
+          swiftc swift/RepLab/Training.swift swift/RepLab/Session.swift swift/RepLab/Pose*.swift "$RUNNER_TEMP/bridge-record-red/main.swift" -o "$RUNNER_TEMP/bridge-record-red/check" >"$RUNNER_TEMP/bridge-record-red/compile.log" 2>&1 || { echo RED_CONTRACT_COMPILATION_FAILED; exit 1; }
+          status=0
+          "$RUNNER_TEMP/bridge-record-red/check" >"$RUNNER_TEMP/bridge-record-red/result.log" 2>&1 || status=$?
+          test "$status" = 17
+          grep -qx OLD_SIDE_RECORD_AND_DUPLICATE_GUARD_PASSED "$RUNNER_TEMP/bridge-record-red/result.log"
+          grep -qx REVIEWED_BRIDGE_FINISH_CURRENT_RECORD_GUARD_REJECTED "$RUNNER_TEMP/bridge-record-red/result.log"
+          grep -qx MANUAL_FALLBACK_RETAINED "$RUNNER_TEMP/bridge-record-red/result.log"
+          echo EXACT_REVIEWED_BRIDGE_FINISH_RED_REPRODUCED_OLD_SIDE_AND_MANUAL_PRESERVED
+      - name: Remove private source, temporary Foundation test and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/bridge-record-red"
