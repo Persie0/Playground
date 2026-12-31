@@ -1,0 +1,45 @@
+name: ScienceWorkout Swift camera retry red (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-swift-camera-retry-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-swift-camera-retry-red.yml
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact private QA red control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: f08338d8990b17143bb3e3a76a9ffef2ed1ac96c
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Prove old one-attempt behavior fails new Swift regression
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "f08338d8990b17143bb3e3a76a9ffef2ed1ac96c"
+          test "$(git rev-parse HEAD^)" = "83fe97346c16e3bdd03bc82c3f4b69cb143042d0"
+          test "$(git rev-parse HEAD^{tree})" = "f0714d1e9c2e517d20af2bcc2f71cbce5605b86c"
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 2
+          swiftc swift/Tests/CameraRetry/Red.swift swift/Tests/CameraRetry/main.swift -o "$RUNNER_TEMP/swift-camera-retry-red" >"$RUNNER_TEMP/swift-camera-retry-red-compile.log" 2>&1 || { echo SWIFT_RED_COMPILE_FAILED; exit 1; }
+          result=0
+          "$RUNNER_TEMP/swift-camera-retry-red" >"$RUNNER_TEMP/swift-camera-retry-red.log" 2>&1 || result=$?
+          grep '^CAMERA_RETRY_TEST_FAILED ' "$RUNNER_TEMP/swift-camera-retry-red.log"
+          test "$result" = 1
+          grep -qx 'CAMERA_RETRY_TEST_FAILED same_frame_gpu_error_recovered' "$RUNNER_TEMP/swift-camera-retry-red.log"
+          grep -qx 'CAMERA_RETRY_TEST_FAILED retry_cpu_failure_no_third_call' "$RUNNER_TEMP/swift-camera-retry-red.log"
+          grep -qx 'CAMERA_RETRY_TEST_FAILED cleanup_failure_no_retry' "$RUNNER_TEMP/swift-camera-retry-red.log"
+          test "$(grep -c '^CAMERA_RETRY_TEST_FAILED ' "$RUNNER_TEMP/swift-camera-retry-red.log")" -eq 3
+          echo RED_EXPECTED_THREE_BEHAVIOR_REGRESSIONS
+      - name: Cleanup private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP"/swift-camera-retry-red*
