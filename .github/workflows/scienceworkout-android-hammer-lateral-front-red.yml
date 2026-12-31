@@ -1,0 +1,101 @@
+name: ScienceWorkout Android production reviewed Hammer/Lateral FRONT red test (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-android-hammer-lateral-front-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-android-hammer-lateral-front-red.yml
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private red fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ee186c160f26874738f65c9bf7b3066b25e759cb
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify unchanged production camera and exact test-only scope
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "ee186c160f26874738f65c9bf7b3066b25e759cb"
+          test "$(git rev-parse HEAD^)" = "9a47ba8df7f25be43ad2d9404e8a2f4a3d1d4628"
+          test "$(git rev-parse HEAD^{tree})" = "294403ddbc82477c51165b571f75cbe16f2279e3"
+          diff -u <(printf '%s\n' kotlin/app/src/test/java/at/persie0/replab/PoseCameraPolicyTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraPrefillUiTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraUiTest.kt) <(git diff --name-only HEAD^ HEAD)
+          grep -Fq 'reviewedNewCameraRoutes: Set<PoseRouteKey> = setOf(PoseRouteKey("bridge","side"))' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt)" = "f977e6a1281b7d0e4c9a9b7402d970cc485effa0"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prefetch exact public Robolectric runtime SDK and verify Maven checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=15-robolectric-13954326-i7
+          path="org/robolectric/android-all-instrumented/$v"
+          name="android-all-instrumented-$v"
+          host=https://maven-central.storage-download.googleapis.com/maven2
+          dst="$HOME/.m2/repository/$path"
+          mkdir -p "$dst"
+          for ext in jar pom; do
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 120 "$host/$path/$name.$ext" -o "$dst/$name.$ext.tmp"
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 30 "$host/$path/$name.$ext.sha1" -o "$dst/$name.$ext.sha1.tmp"
+            expected="$(tr -d '[:space:]' < "$dst/$name.$ext.sha1.tmp")"
+            [[ "$expected" =~ ^[0-9A-Fa-f]{40}$ ]]
+            test "$(sha1sum "$dst/$name.$ext.tmp" | awk '{print $1}')" = "${expected,,}"
+            if [ "$ext" = jar ]; then
+              test "${expected,,}" = d684f4e55d30465793a4a9e783f50266097b84df
+              test "$(stat -c %s "$dst/$name.$ext.tmp")" = 200643142
+            fi
+            mv "$dst/$name.$ext.tmp" "$dst/$name.$ext"
+            mv "$dst/$name.$ext.sha1.tmp" "$dst/$name.$ext.sha1"
+          done
+          echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
+          echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
+      - name: Exact production Hammer/Lateral route red and legacy controls
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PoseCameraPolicyTest' --tests '*ReviewedWeightedCameraUiTest' --tests '*ReviewedWeightedCameraPrefillUiTest' >"$RUNNER_TEMP/weighted-front-red.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys,pathlib,xml.etree.ElementTree as ET,re
+          expected={'PoseCameraPolicyTest':7,'ReviewedWeightedCameraUiTest':5,'ReviewedWeightedCameraPrefillUiTest':5}
+          seen={}
+          verdict={}
+          for f in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              root=ET.parse(f).getroot()
+              cls=root.get('name','').split('.')[-1]
+              if cls not in expected:continue
+              seen[cls]=int(root.get('tests',0))
+              for t in root.findall('testcase'):
+                  name=t.get('name','')
+                  if not re.fullmatch(r'[A-Za-z0-9_]{1,140}',name):continue
+                  fail=t.find('failure') is not None or t.find('error') is not None
+                  verdict[name]=fail
+                  print('ANDROID_REVIEWED_ROUTE_RED_CASE',cls,name,'FAIL' if fail else 'PASS')
+          print('ANDROID_REVIEWED_ROUTE_RED_AGGREGATE',seen,'GRADLE_EXIT',sys.argv[1])
+          assert int(sys.argv[1]) != 0 and seen==expected
+          for n in ('productionAllowlistBridgeAndReviewedWeightedFrontLeaveOriginalRoutesUnchanged','reviewedWeightedRouteRequiresPositiveActiveUnitLoadBeforeFeed','productionLateralFrontRequiresPositiveActiveUnitLoadBeforeFeed'):
+              assert verdict.get(n) is True
+          for n in ('legacyWeightedAndBodyweightReferenceRemainUnblocked','verifiedOnlyViewChoicesRespectRegistryAndNeverReplaceOldSideCounter'):
+              assert verdict.get(n) is False
+          print('EXPECTED_PRODUCTION_HAMMER_LATERAL_FRONT_RED_AND_LEGACY_CONTROLS')
+          PY
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/weighted-front-red.log"
