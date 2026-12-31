@@ -1,0 +1,113 @@
+name: ScienceWorkout Chair gap explicit native red tests (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-chair-gap-production-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-chair-gap-production-red.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 46cfd92fac514509dd1764a19ba66199b9da1bcf
+  APP_BASE_SHA: 85d7eeb8c954fe292a3fed5b2f49643a7e698ddc
+  APP_TREE: 2bbeaaf9657949341f535464ec1699592f32602e
+jobs:
+  kotlin-red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify unchanged production and test-only red control
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' kotlin/app/src/test/java/at/persie0/replab/ChairGapObservationTest.kt kotlin/app/src/test/java/at/persie0/replab/ChairGapRedExtension.kt swift/Tests/ChairGap/Red.swift swift/Tests/ChairGap/main.swift) <(git -C private-app diff --name-only HEAD^ HEAD)
+          test "$(git -C private-app rev-parse HEAD:kotlin/app/src/main/java/at/persie0/replab/Pose.kt)" = "82ef957e563e2bd89f1fa168b3f40064fd0b8b61"
+          test "$(git -C private-app rev-parse HEAD:kotlin/app/src/main/java/at/persie0/replab/Camera.kt)" = "95b80740aaee40947d6d369f250546757c022a7f"
+          test "$(git -C private-app rev-parse HEAD:swift/RepLab/Pose.swift)" = "974de512541307bfb81992e199e9692e0a968d0b"
+          test "$(git -C private-app rev-parse HEAD:swift/RepLab/Camera.swift)" = "564ccc07bddc368a27d8624527bfa9984c324988"
+          test "$(git -C private-app rev-parse HEAD:swift/check.sh)" = "b01756bdbf55cba385b8745f223306e51477bfc5"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Red behavior regression, not a compile failure
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests at.persie0.replab.ChairGapObservationTest >"$RUNNER_TEMP/chair-gap-red-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys,pathlib,xml.etree.ElementTree as ET,re,os
+          files=list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*ChairGapObservationTest.xml"))
+          if len(files)!=1:
+              data=pathlib.Path(os.environ['RUNNER_TEMP']+'/chair-gap-red-kotlin.log').read_text(errors='replace')
+              flags={'compile':r'compilation error|compileDebugKotlin.*FAILED|unresolved reference','dependency':r'could not resolve|could not download','network':r'timed out|connection reset','sdk':r'SDK location not found|license.*not accepted'}
+              print('CHAIR_GAP_RED_INFRA_FAILURE',','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified')
+              sys.exit(1)
+          root=ET.parse(files[0]).getroot()
+          sums={k:int(root.attrib[k]) for k in ('tests','failures','errors','skipped')}
+          failed=[t.attrib['name'] for t in root.findall('testcase') if t.find('failure') is not None or t.find('error') is not None]
+          print('CHAIR_GAP_KOTLIN_EXPECTED_RED',sums,failed,'gradle_exit',sys.argv[1])
+          assert sums=={'tests':3,'failures':1,'errors':0,'skipped':0} and failed==['noGapAndOneZero'] and int(sys.argv[1])!=0
+          PY
+      - name: Cleanup private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/chair-gap-red-kotlin.log"
+  swift-red:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify unchanged production and test-only red control
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' kotlin/app/src/test/java/at/persie0/replab/ChairGapObservationTest.kt kotlin/app/src/test/java/at/persie0/replab/ChairGapRedExtension.kt swift/Tests/ChairGap/Red.swift swift/Tests/ChairGap/main.swift) <(git -C private-app diff --name-only HEAD^ HEAD)
+          test "$(git -C private-app rev-parse HEAD:kotlin/app/src/main/java/at/persie0/replab/Pose.kt)" = "82ef957e563e2bd89f1fa168b3f40064fd0b8b61"
+          test "$(git -C private-app rev-parse HEAD:kotlin/app/src/main/java/at/persie0/replab/Camera.kt)" = "95b80740aaee40947d6d369f250546757c022a7f"
+          test "$(git -C private-app rev-parse HEAD:swift/RepLab/Pose.swift)" = "974de512541307bfb81992e199e9692e0a968d0b"
+          test "$(git -C private-app rev-parse HEAD:swift/RepLab/Camera.swift)" = "564ccc07bddc368a27d8624527bfa9984c324988"
+          test "$(git -C private-app rev-parse HEAD:swift/check.sh)" = "b01756bdbf55cba385b8745f223306e51477bfc5"
+      - name: Red behavior regression, not a compile failure
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc swift/RepLab/Pose.swift swift/Tests/ChairGap/Red.swift swift/Tests/ChairGap/main.swift -o "$RUNNER_TEMP/chair-gap-red-swift" >"$RUNNER_TEMP/chair-gap-red-swift-compile.log" 2>&1 || { echo CHAIR_GAP_SWIFT_RED_COMPILE_FAILED; exit 1; }
+          status=0
+          "$RUNNER_TEMP/chair-gap-red-swift" >"$RUNNER_TEMP/chair-gap-red-swift.log" 2>&1 || status=$?
+          grep '^CHAIR_GAP_TEST_FAILED ' "$RUNNER_TEMP/chair-gap-red-swift.log"
+          test "$status" = 1
+          grep -qx 'CHAIR_GAP_TEST_FAILED single_zero_recovers_one' "$RUNNER_TEMP/chair-gap-red-swift.log"
+          test "$(grep -c '^CHAIR_GAP_TEST_FAILED ' "$RUNNER_TEMP/chair-gap-red-swift.log")" -eq 1
+          echo CHAIR_GAP_SWIFT_EXPECTED_RED_ONLY
+      - name: Cleanup private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP"/chair-gap-red-swift*
