@@ -1,0 +1,92 @@
+name: FileRepair 99 private-source Flutter verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-pr99-flutter-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr99-flutter-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 693ae27567285efdabfb69d4e602fad190a49698
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 693ae27567285efdabfb69d4e602fad190a49698
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          rustup run 1.100.1 cargo build --locked > "$RUNNER_TEMP/fr-flutter-rust.log" 2>&1 || { echo "Rust bridge build failed"; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-flutter-rust.log" | sort -u || true; exit 1; }
+          test -s "$PWD/target/debug/librust_lib_repair.so"
+          echo "RUST_REPAIR_BRIDGE_LIB=$PWD/target/debug/librust_lib_repair.so" >> "$GITHUB_ENV"
+          echo 'Native test bridge compiled'
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Verify localization and actual Flutter tests
+        working-directory: source
+        shell: bash
+        run: |
+          set +e
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/fr-flutter-pub.log" 2>&1
+          prc=$?
+          if [ "$prc" != 0 ]; then
+            echo "Flutter dependency resolution exit = $prc"
+            exit "$prc"
+          fi
+          flutter gen-l10n > "$RUNNER_TEMP/fr-flutter-l10n.log" 2>&1
+          lrc=$?
+          git diff --quiet -- lib/l10n pubspec.lock
+          drc=$?
+          flutter analyze --no-fatal-infos --no-fatal-warnings > "$RUNNER_TEMP/fr-flutter-analysis.log" 2>&1
+          arc=$?
+          flutter test --machine --concurrency=1 > "$RUNNER_TEMP/fr-flutter-full.jsonl" 2>&1
+          trc=$?
+          set -e
+          echo "Flutter localization/generation/analyze/full exit codes: $lrc/$drc/$arc/$trc"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib,re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('l10n','analysis'):
+              lines=(root/f'fr-flutter-{name}.log').read_text(errors='replace').splitlines()
+              for line in lines:
+                  if re.search(r'\b(error|warning)\b', line, re.I):
+                      print(name,'diagnostic fingerprint:',hashlib.sha256(line.encode()).hexdigest())
+          events=[]
+          for line in (root/'fr-flutter-full.jsonl').read_text(errors='replace').splitlines():
+              try:
+                  x=json.loads(line)
+                  if isinstance(x,dict): events.append(x)
+                  elif isinstance(x,list): events.extend(v for v in x if isinstance(v,dict))
+              except (ValueError,TypeError): pass
+          result=[e for e in events if e.get('type')=='done']
+          tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+          counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
+          print('Full Flutter result:',counts,'skipped:',sum(e.get('skipped',False) for e in tests),'completed:',bool(result),'success:',result[-1].get('success') if result else False)
+          for e in events:
+              if e.get('type')=='error':
+                  print('Test error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
+          assert result and result[-1].get('success') and counts['success']>0 and counts['failure']==counts['error']==0
+          PY
+          test "$lrc" = 0 && test "$drc" = 0 && test "$arc" = 0 && test "$trc" = 0
