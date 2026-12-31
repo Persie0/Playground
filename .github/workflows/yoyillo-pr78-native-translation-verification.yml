@@ -1,0 +1,76 @@
+name: Yoyillo PR78 private-source Flutter verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/yoyillo-pr78-native-translation-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yoyillo-pr78-native-translation
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/yoyilloall
+          ref: 4ffac2fef570ba6c3a09e08c7b3b789737ff08c5
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and content generation
+        working-directory: source
+        shell: bash
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = 4ffac2fef570ba6c3a09e08c7b3b789737ff08c5
+          python -m unittest discover -s scripts -p 'test_*native_translation*.py' > "$RUNNER_TEMP/yoy-python.log" 2>&1
+          python scripts/publish_native_translations.py > "$RUNNER_TEMP/yoy-generate.log" 2>&1
+          git diff --quiet
+          grep -E '^Ran [0-9]+ tests|^OK$' "$RUNNER_TEMP/yoy-python.log"
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Run actual app Flutter tests
+        working-directory: source/apps/yoyilloall
+        shell: bash
+        run: |
+          set +e
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/yoy-pub.log" 2>&1
+          prc=$?
+          if [ "$prc" != 0 ]; then
+            echo "Flutter dependency resolution exit = $prc"
+            exit "$prc"
+          fi
+          flutter test --machine test/spanish_german_native_content_test.dart test/spanish_german_native_selector_test.dart > "$RUNNER_TEMP/yoy-focused.jsonl" 2>&1
+          frc=$?
+          flutter test --machine > "$RUNNER_TEMP/yoy-full.jsonl" 2>&1
+          trc=$?
+          set -e
+          echo "Flutter focused/full exit codes: $frc/$trc"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('focused','full'):
+              events=[]
+              for line in (root/f'yoy-{name}.jsonl').read_text(errors='replace').splitlines():
+                  try: events.append(json.loads(line))
+                  except (ValueError,TypeError): pass
+              result=[e for e in events if e.get('type')=='done']
+              tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+              counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
+              print(name, 'counts:', counts, 'completed:', bool(result), 'success:', result[-1].get('success') if result else False)
+              for e in events:
+                  if e.get('type')=='error':
+                      print('Error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
+              assert result and result[-1].get('success') and counts['success']>0 and counts['failure']==counts['error']==0
+          PY
+          test "$frc" = 0 && test "$trc" = 0
