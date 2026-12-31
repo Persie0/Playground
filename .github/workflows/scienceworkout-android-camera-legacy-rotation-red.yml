@@ -49,50 +49,98 @@ jobs:
           packages: platform-tools
       - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
-      - name: Prefetch exact public Robolectric SDK with bounded official mirror fallback
+      - name: Prefetch exact public Robolectric SDK with cache bust and verified bounded byte ranges
         shell: bash
         run: |
           set -euo pipefail
-          v=15-robolectric-13954326-i7
-          path="org/robolectric/android-all-instrumented/$v"
-          name="android-all-instrumented-$v"
-          dst="$HOME/.m2/repository/$path"
-          mkdir -p "$dst"
-          pin=d684f4e55d30465793a4a9e783f50266097b84df
-          success=false
-          for host in https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2; do
-            ok=true
-            for ext in jar pom; do
-              rm -f "$dst/$name.$ext.tmp" "$dst/$name.$ext.sha1.tmp"
-              if ! curl --fail --silent --show-error --retry 1 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 120 -H "Cache-Control: no-cache" "$host/$path/$name.$ext" -o "$dst/$name.$ext.tmp"; then
-                echo "ROBOLECTRIC_SOURCE_TRANSPORT_FAILED host=$host ext=$ext"; ok=false; break
-              fi
-              if ! curl --fail --silent --show-error --retry 1 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 30 "$host/$path/$name.$ext.sha1" -o "$dst/$name.$ext.sha1.tmp"; then
-                echo "ROBOLECTRIC_DIGEST_TRANSPORT_FAILED host=$host ext=$ext"; ok=false; break
-              fi
-              expected={'LegacyRotationSnapshotUiTest':3,'ReferenceRotationSnapshotUiTest':2,'PoseClosedSnapshotUiTest':2,'CameraLandscapeAttachmentUiTest':3}
-              actual="$(sha1sum "$dst/$name.$ext.tmp" | awk '{print $1}')"
-              if ! [[ "$expected" =~ ^[0-9A-Fa-f]{40}$ ]] || [ "$actual" != "${expected,,}" ]; then
-                echo "ROBOLECTRIC_DIGEST_MISMATCH host=$host ext=$ext"; ok=false; break
-              fi
-              if [ "$ext" = jar ]; then
-                if [ "${expected,,}" != "$pin" ]; then echo "ROBOLECTRIC_PIN_MISMATCH host=$host"; ok=false; break; fi
-                if [ "$(stat -c %s "$dst/$name.$ext.tmp")" != 200643142 ]; then echo "ROBOLECTRIC_SIZE_MISMATCH host=$host"; ok=false; break; fi
-              fi
-              echo "ROBOLECTRIC_EXACT_DIGEST_VERIFIED host=$host ext=$ext"
-            done
-            if [ "$ok" = true ]; then
-              for ext in jar pom; do
-                mv "$dst/$name.$ext.tmp" "$dst/$name.$ext"
-                mv "$dst/$name.$ext.sha1.tmp" "$dst/$name.$ext.sha1"
-              done
-              echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
-              echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
-              success=true
-              break
-            fi
-          done
-          test "$success" = true
+          python3 - <<'PY'
+          import hashlib,os,pathlib,re,subprocess,tempfile
+          version='15-robolectric-13954326-i7'
+          root='org/robolectric/android-all-instrumented/'+version
+          name='android-all-instrumented-'+version
+          pin='d684f4e55d30465793a4a9e783f50266097b84df'
+          length=200643142
+          dst=pathlib.Path.home()/'.m2/repository'/root
+          dst.mkdir(parents=True,exist_ok=True)
+          nonce=os.environ.get('GITHUB_RUN_ID','run')+'-'+os.environ.get('GITHUB_RUN_ATTEMPT','1')
+          hosts=['https://maven-central.storage-download.googleapis.com/maven2','https://repo.maven.apache.org/maven2']
+          def sha1(p):
+              h=hashlib.sha1()
+              with open(p,'rb') as f:
+                  for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+              return h.hexdigest()
+          def get(host,ext,out,tag,range_pair=None):
+              url=host+'/'+root+'/'+name+'.'+ext+'?verify='+nonce+'-'+tag
+              hdr=out.with_suffix(out.suffix+'.hdr')
+              cmd=['curl','--fail','--silent','--show-error','--connect-timeout','15','--max-time','120' if range_pair is None else '35','-H','Cache-Control: no-cache','-D',str(hdr),'-w','%{http_code} %{size_download}','-o',str(out),url]
+              if range_pair is not None:cmd[1:1]=['--range',str(range_pair[0])+'-'+str(range_pair[1])]
+              result=subprocess.run(cmd,capture_output=True,text=True)
+              vals=result.stdout.strip().split()
+              code=vals[0] if len(vals)==2 and re.fullmatch(r'\d{3}',vals[0]) else 'unknown'
+              size=out.stat().st_size if out.exists() else -1
+              print('SDK_PUBLIC_TRANSPORT',host.split('/')[2],tag,'http',code,'bytes',size,'success',result.returncode==0)
+              return result.returncode==0,code,hdr
+          def checksum(host,ext,work):
+              out=work/(ext+'.sha1')
+              ok,code,_=get(host,ext+'.sha1',out,ext+'-digest')
+              if not ok or not out.exists() or out.stat().st_size>256:return None
+              value=''.join(out.read_text(errors='replace').split()).lower()
+              good=bool(re.fullmatch(r'[0-9a-f]{40}',value))
+              print('SDK_DIGEST_SHAPE',host.split('/')[2],ext,good,'isJarPin',value==pin if ext=='jar' else 'n/a')
+              return value if good else None
+          def exact_jar(p):return p.exists() and p.stat().st_size==length and sha1(p)==pin
+          def ranges(host,work,jar):
+              step=16*1024*1024
+              with open(jar,'wb') as assembled:
+                  for start in range(0,length,step):
+                      end=min(length-1,start+step-1)
+                      part=work/('part-'+str(start))
+                      ok,code,hdr=get(host,'jar',part,'range-'+str(start),(start,end))
+                      if not ok:return False
+                      if code=='200' and exact_jar(part):
+                          assembled.close()
+                          part.replace(jar)
+                          return True
+                      headers=hdr.read_text(errors='replace')
+                      expected='bytes %d-%d/%d'%(start,end,length)
+                      ranges=[x.strip().lower() for x in re.findall(r'(?im)^content-range:\s*([^\r\n]+)',headers)]
+                      valid=code=='206' and expected in ranges and part.stat().st_size==end-start+1
+                      print('SDK_RANGE_EXACT',start,end,valid)
+                      if not valid:return False
+                      with open(part,'rb') as f:
+                          for chunk in iter(lambda:f.read(1024*1024),b''):assembled.write(chunk)
+                      part.unlink()
+              return exact_jar(jar)
+          verified=None
+          with tempfile.TemporaryDirectory() as d:
+              work=pathlib.Path(d)
+              range_used=False
+              for host in hosts:
+                  expected=checksum(host,'jar',work)
+                  if expected!=pin:continue
+                  jar=work/'jar'
+                  ok,_,_=get(host,'jar',jar,'jar-full')
+                  valid=ok and exact_jar(jar)
+                  print('SDK_FULL_JAR_EXACT',host.split('/')[2],valid)
+                  if not valid and not range_used:
+                      range_used=True
+                      valid=ranges(host,work,jar)
+                      print('SDK_ASSEMBLED_JAR_EXACT',host.split('/')[2],valid)
+                  if not valid:continue
+                  pomDigest=checksum(host,'pom',work)
+                  pom=work/'pom'
+                  ok,_,_=get(host,'pom',pom,'pom-full')
+                  if not ok or not pomDigest or sha1(pom)!=pomDigest:continue
+                  assert exact_jar(jar)
+                  jar.replace(dst/(name+'.jar'));pom.replace(dst/(name+'.pom'))
+                  (dst/(name+'.jar.sha1')).write_text(pin+'\n')
+                  (dst/(name+'.pom.sha1')).write_text(pomDigest+'\n')
+                  verified=host
+                  break
+          assert verified is not None
+          print('EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED')
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url='+verified+'\n')
+          PY
       - name: Independent actual legacy rotation and stale Finish red, reference and layout/closed controls
         working-directory: private-app/kotlin
         shell: bash
