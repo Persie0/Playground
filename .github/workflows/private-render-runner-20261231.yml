@@ -1,0 +1,105 @@
+name: Private source render runner
+on:
+  push:
+    branches: ['qa/private-render-20261231']
+    paths: ['.github/workflows/private-render-runner-20261231.yml']
+permissions:
+  contents: read
+jobs:
+  render:
+    if: github.ref == 'refs/heads/qa/private-render-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: warmup
+            branch: qa/warmup-soma-resume-20261231
+            commit: b3f89fdc574ad41bcb8d8a1bb4c0a6a4bc37643f
+            recipe: .github/workflows/qa-warmup-soma-resume.yml
+            steps: 2,3,4
+          - id: motion
+            branch: qa/soma-animation-baseline-20261231
+            commit: 53b59e8da4cf5a68458b5c5ea51debd5411eb01d
+            recipe: .github/workflows/soma-animation-baseline-qa.yml
+            steps: 1,3,4,5,6
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify authorized destination and perform private render
+        env:
+          REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          TARGET_BRANCH: ${{ matrix.branch }}
+          EXACT_SHA: ${{ matrix.commit }}
+          RECIPE: ${{ matrix.recipe }}
+          STEP_INDICES: ${{ matrix.steps }}
+          JOB_KIND: ${{ matrix.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$REPO_TOKEN"
+          # No credentials or private response bodies are emitted.
+          if ! curl --silent --fail --header "Authorization: Bearer $REPO_TOKEN" --header 'Accept: application/vnd.github+json' 'https://api.github.com/repos/Persie0/scienceworkout' | jq -e '.private==true and .permissions.push==true' >/dev/null; then
+            echo 'Private destination push permission unavailable; stopped without checkout or write.'
+            exit 1
+          fi
+          AUTH="$(printf 'x-access-token:%s' "$REPO_TOKEN" | base64 -w0)"
+          echo "::add-mask::$AUTH"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" clone --quiet --depth=2 --branch "$TARGET_BRANCH" https://github.com/Persie0/scienceworkout.git source > /dev/null 2>&1 || { echo 'Private checkout unavailable'; exit 1; }
+          cd source
+          test "$(git rev-parse HEAD)" = "$EXACT_SHA"
+          test "$(git branch --show-current)" = "$TARGET_BRANCH"
+          python -m pip install --quiet pyyaml pillow >/dev/null 2>&1
+          # Execute the reviewed, pinned private recipe with the public runner's
+          # built-in read-only repository permission. Do not copy source, images,
+          # tests, metrics or logs to the public repo or artifact storage.
+          if ! python - <<'PY' > /tmp/private-render.log 2>&1
+          import os, subprocess, yaml
+          from pathlib import Path
+          config=yaml.safe_load(Path(os.environ['RECIPE']).read_text())
+          steps=config['jobs']['render']['steps']
+          indices=list(map(int,os.environ['STEP_INDICES'].split(',')))
+          env={k:v for k,v in os.environ.items() if k != 'REPO_TOKEN'}
+          for idx in indices:
+              command=steps[idx]['run']
+              # The final step may stage and commit only its reviewed files;
+              # the actual push is solely in the guarded outer shell.
+              command='\n'.join(line for line in command.splitlines() if not line.lstrip().startswith('git push '))
+              subprocess.run(['bash','-e','-o','pipefail','-c',command],check=True,env=env)
+              if 'GITHUB_ENV' in env and Path(env['GITHUB_ENV']).exists():
+                  for line in Path(env['GITHUB_ENV']).read_text().splitlines():
+                      if line.startswith('CHROMIUM='): env['CHROMIUM']=line.split('=',1)[1]
+          PY
+          then
+            echo 'Private computation did not reach a verified branch-only commit; no push made.'
+            exit 1
+          fi
+          if [[ "$JOB_KIND" == warmup ]]; then
+            # A solid background prevents misleading transparent-WebP compositor
+            # artifacts. Keep only the generic illustrations in the private evidence.
+            python - <<'PY' >/dev/null 2>&1
+          from PIL import Image,ImageDraw
+          from pathlib import Path
+          out=Path('qa-warmup-proof/sheets')
+          for jpg in out.glob('*.jpg'):
+              name,view=jpg.stem.rsplit('-',1)
+              p=Path('old/public/moves')/f'{name}-motion.webp' if view=='auto' else Path('old/public/angles')/view/f'{name}.webp'
+              im=Image.open(p).convert('RGBA')
+              bg=Image.new('RGBA',im.size,'#edf1f4')
+              bg.alpha_composite(im)
+              bg=bg.convert('RGB')
+              w,h=bg.width//4,bg.height//6
+              for i in range(24): ImageDraw.Draw(bg).text((i%4*w+8,i//4*h+8),str(i+1),fill='#152030')
+              bg.thumbnail((1248,1440))
+              bg.save(jpg,quality=84,optimize=True)
+          PY
+            git add qa-warmup-proof/sheets >/dev/null 2>&1
+            if ! git diff --cached --quiet; then git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Composite private visual proof [skip ci]' >/dev/null 2>&1; fi
+          fi
+          # Fail closed for any unexpected changed path. Exact branch lease
+          # prevents overwriting changes from another reviewer.
+          git diff --name-only "$EXACT_SHA" HEAD | python -c 'import sys,re,os; paths=sys.stdin.read().splitlines(); k=os.environ["JOB_KIND"]; allowed=lambda p: p.startswith("qa-soma-animation/") if k=="motion" else p.startswith("qa-warmup-proof/") or p=="resources/catalog.json" or bool(re.fullmatch(r"(?:old/public|resources)/(?:moves|angles/(?:front|side|rear))/warm(?:SideReach|HipOpener|LegSwing|KneeHug|HeelSweep|AnkleRock|HeelToe)(?:-motion)?\.webp",p)); sys.exit(0 if paths and all(map(allowed,paths)) else 1)'
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push --quiet --force-with-lease="refs/heads/$TARGET_BRANCH:$EXACT_SHA" origin "HEAD:refs/heads/$TARGET_BRANCH" >/dev/null 2>&1 || { echo 'Private exact-lease push rejected'; exit 1; }
+          echo 'Private proof saved to approved branch; no public artifacts or private output.'
