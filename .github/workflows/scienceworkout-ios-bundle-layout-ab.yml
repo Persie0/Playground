@@ -1,0 +1,135 @@
+name: ScienceWorkout exact full production simulator bundle layout A/B (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-bundle-layout-ab-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-bundle-layout-ab.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 104157ef1536ee9e9e500fb7454bb9706e6dc7c5
+  APP_TREE: 73924f9416345dedf23b2820a14a00a6d142c41e
+jobs:
+  layout:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact private production
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 1
+      - name: Build exact full app unsigned for simulator
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          grep -Fq 'path: ../resources' private-app/swift/project.yml
+          command -v xcodegen >/dev/null || brew install xcodegen >"$RUNNER_TEMP/layout-brew.log" 2>&1
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/layout-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/layout-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+          grep -Fq 'MediaPipeTasksVision (0.10.35)' Podfile.lock
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath "$RUNNER_TEMP/layout-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/layout-build.log" 2>&1 || { echo IOS_SIMULATOR_BUILD_FAILED; exit 1; }
+          echo IOS_FULL_SOURCE_SIMULATOR_BUILD_PASSED
+      - name: Prepare identical executable, Info and resources, only folder name differs
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/layout-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          copy="$RUNNER_TEMP/layout-renamed/RepLab.app"
+          mkdir -p "$RUNNER_TEMP/layout-renamed"
+          ditto "$app" "$copy"
+          mv "$copy/resources" "$copy/RepLabAssets"
+          python3 - "$app" "$copy" <<'PY'
+          import hashlib,pathlib,plistlib,sys
+          root,copy=map(pathlib.Path,sys.argv[1:])
+          original=pathlib.Path('private-app/resources')
+          a=plistlib.loads((root/'Info.plist').read_bytes())
+          assert a['CFBundleIdentifier']=='at.persie0.replab'
+          assert (root/'Info.plist').read_bytes()==(copy/'Info.plist').read_bytes()
+          assert (root/a['CFBundleExecutable']).read_bytes()==(copy/a['CFBundleExecutable']).read_bytes()
+          files=[x for x in original.rglob('*') if x.is_file()]
+          assert len(files)==401
+          for p in files:
+              rel=p.relative_to(original)
+              assert p.read_bytes()==(root/'resources'/rel).read_bytes()==(copy/'RepLabAssets'/rel).read_bytes()
+          def tree(base):
+              d={}
+              for p in base.rglob('*'):
+                  if p.is_file():
+                      rel=p.relative_to(base).as_posix()
+                      if rel.startswith('RepLabAssets/'):rel='resources/'+rel.removeprefix('RepLabAssets/')
+                      d[rel]=hashlib.sha256(p.read_bytes()).hexdigest()
+              return d
+          assert tree(root)==tree(copy)
+          print('LAYOUT_AB_SAME_INFO_EXECUTABLE_ALL401_AND_ALL_BUNDLE_FILE_BYTES')
+          PY
+          cat >"$RUNNER_TEMP/layout-probe.swift" <<'SWIFT'
+          import Foundation
+          for (label,path) in zip(["baseline","renamed"],CommandLine.arguments.dropFirst()){
+            let url=URL(fileURLWithPath:path)
+            let plist=try! PropertyListSerialization.propertyList(from:Data(contentsOf:url.appendingPathComponent("Info.plist")),options:[],format:nil) as! [String:Any]
+            let rootID=plist["CFBundleIdentifier"] as? String
+            let foundationID=Bundle(url:url)?.bundleIdentifier
+            print("HOST_BUNDLE_ID",label,"root_expected",rootID=="at.persie0.replab","foundation_expected",foundationID=="at.persie0.replab","foundation_nil",foundationID==nil)
+          }
+          SWIFT
+          swift "$RUNNER_TEMP/layout-probe.swift" "$app" "$copy"
+          xcrun simctl list devices available -j >"$RUNNER_TEMP/layout-devices.json"
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['RUNNER_TEMP']+'/layout-devices.json'))['devices']
+          choices=[(runtime,x) for runtime,devs in d.items() for x in devs if x.get('isAvailable',True) and x.get('name','').startswith('iPhone')]
+          assert choices
+          runtime,x=choices[-1]
+          print('SELECTED_IPHONE_SIMULATOR',x['name'],runtime)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('LAYOUT_SIM_UDID='+x['udid']+'\n')
+          PY
+      - name: A/B/A simulator install same executable and root Info
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/layout-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          copy="$RUNNER_TEMP/layout-renamed/RepLab.app"
+          xcrun simctl boot "$LAYOUT_SIM_UDID" >"$RUNNER_TEMP/layout-boot.log" 2>&1 || true
+          xcrun simctl bootstatus "$LAYOUT_SIM_UDID" -b >>"$RUNNER_TEMP/layout-boot.log" 2>&1 || { echo SIMULATOR_BOOT_FAILED; exit 1; }
+          install_test(){
+              label="$1"; install_path="$2"
+              xcrun simctl uninstall "$LAYOUT_SIM_UDID" at.persie0.replab >/dev/null 2>&1 || true
+              local status=0
+              xcrun simctl install "$LAYOUT_SIM_UDID" "$install_path" >"$RUNNER_TEMP/layout-install-$label.log" 2>&1 || status=$?
+              python3 - "$label" "$status" <<'PY'
+          import pathlib,os,re,sys
+          label,status=sys.argv[1:]
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/layout-install-'+label+'.log').read_text(errors='replace')
+          print('SIM_LAYOUT_INSTALL',label,'status',status)
+          for domain,code in re.findall(r'(?:domain[=: ]+|Domain: )([A-Za-z0-9._]+)[, ]+(?:code|Code)[=: ]+(-?[0-9]+)',s):
+              print('SIM_LAYOUT_ERROR_DOMAIN_CODE',label,domain,code)
+          patterns={'missing_bundle_id':'missing bundle id|failed to get bundle id','bundle':'bundle|Info.plist|executable','signature':'signature|signing|entitlement','simulator':'boot|service|launchd|connection|device|timeout','storage':'disk|space|storage','permissions':'permission|denied','architecture':'architecture|unsupported|platform'}
+          print('SIM_LAYOUT_ERROR_CATEGORIES',label,','.join(k for k,v in patterns.items() if re.search(v,s,re.I)) or 'none')
+          PY
+              result="$status"
+          }
+          install_test baseline "$app"; a="$result"
+          install_test renamed "$copy"; b="$result"
+          install_test baseline_repeat "$app"; c="$result"
+          echo "LAYOUT_ABA_RESULT=$a,$b,$c"
+          if [ "$a" != 0 ] && [ "$b" = 0 ] && [ "$c" != 0 ]; then
+              echo RESERVED_CUSTOM_RESOURCES_FOLDER_CAUSAL_INSTALL_BLOCKER
+          else
+              echo CAUSAL_LAYOUT_HYPOTHESIS_NOT_ESTABLISHED
+          fi
+      - name: Remove simulator and private checkout without upload
+        if: always()
+        run: |
+          if [ -n "${LAYOUT_SIM_UDID:-}" ]; then
+              xcrun simctl terminate "$LAYOUT_SIM_UDID" at.persie0.replab >/dev/null 2>&1 || true
+              xcrun simctl uninstall "$LAYOUT_SIM_UDID" at.persie0.replab >/dev/null 2>&1 || true
+              xcrun simctl shutdown "$LAYOUT_SIM_UDID" >/dev/null 2>&1 || true
+          fi
+          rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP"/layout-*
