@@ -1,0 +1,99 @@
+name: ScienceWorkout source-only exact arm decoder cross-platform diagnostic (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-arm-rgb-decoder-diagnostic-20261231
+    paths:
+      - .github/workflows/scienceworkout-arm-rgb-decoder-diagnostic.yml
+permissions:
+  contents: read
+jobs:
+  source-only:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact existing approved source extraction
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 108d1c3fed007d769fb85ee6003792586614f516
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-qa
+          fetch-depth: 1
+      - name: Verify unchanged source pins and compare decoder stages only
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null; then
+            if [ "$(uname -s)" = Darwin ]; then brew install ffmpeg >"$RUNNER_TEMP/arm-diag-install.log" 2>&1
+            else sudo apt-get -qq update >"$RUNNER_TEMP/arm-diag-install.log" 2>&1 && sudo apt-get -qq install -y ffmpeg >>"$RUNNER_TEMP/arm-diag-install.log" 2>&1; fi
+          fi
+          test "$(git -C private-qa rev-parse HEAD)" = "108d1c3fed007d769fb85ee6003792586614f516"
+          for entry in "extract_hammer.py 229d7efcaa6615d083d4590f08008420fb494696" "extract_lateral.py 1c21cc99aba92d192497504adbeeb0fde181c3ca" "prepare_arm_source.py a5a88c1af1941b480ea143759db8926ad3d3d92e" "arm-source-plan.json 378506bd9ad609c2df7b3d43367c46e1396547e7"; do
+            read -r name sha <<<"$entry"
+            test "$(git -C private-qa hash-object qa/migrated-pose/$name)" = "$sha"
+          done
+          python3 - <<'PY'
+          import pathlib,subprocess,sys,os,json,hashlib,platform,re
+          q=pathlib.Path(os.environ['RUNNER_TEMP'])/'arm-rgb-diag';q.mkdir()
+          here=pathlib.Path('private-qa/qa/migrated-pose').resolve()
+          plan=json.loads((here/'arm-source-plan.json').read_text())
+          version=subprocess.check_output(['ffmpeg','-version'],text=True).splitlines()
+          print('DECODER_VERSION',version[0],platform.machine())
+          for line in version:
+              if re.match(r'^lib(?:avcodec|avformat|avfilter|swscale|avutil) ',line):print('DECODER_LIBRARY',line.strip())
+          def digest(args):
+              h=hashlib.sha256();n=0
+              with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as p:
+                  for chunk in iter(lambda:p.stdout.read(1024*1024),b''):h.update(chunk);n+=len(chunk)
+                  if p.wait()!=0:raise RuntimeError('Decoder stage failed')
+              return h.hexdigest(),n
+          for sourceid,suite in [('hammer','hammerBilateral'),('lateral','lateralThree')]:
+              source=next(s for s in plan['sources'] if s['id']==sourceid)
+              c=next(x for x in source['clips'] if x['id']==suite)
+              path=q/(sourceid+'-video-only.mp4')
+              subprocess.check_call([sys.executable,str(here/('extract_'+sourceid+'.py')),str(path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              assert hashlib.sha256(path.read_bytes()).hexdigest()==source['localSparseVideoSHA256']
+              raw=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,pix_fmt,color_range,color_space,color_transfer,color_primaries,r_frame_rate,width,height','-of','json',str(path)],stderr=subprocess.DEVNULL))
+              assert len(raw['streams'])==1 and raw['streams'][0]['codec_type']=='video'
+              stream=raw['streams'][0]
+              assert stream['width']==source['width'] and stream['height']==source['height'] and stream['r_frame_rate']==source['fps']
+              print('DECODER_SOURCE',suite,json.dumps(stream,sort_keys=True),'SPARSE_SHA_MATCH true')
+              (q/'public/qa-media').mkdir(parents=True,exist_ok=True)
+              subprocess.check_call([sys.executable,str(here/'prepare_arm_source.py'),str(path),suite,str(c['start']),str(c['end']),c['crop'],str(c['scaleWidth'])],cwd=q,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              p=q/'public/qa-media'/suite
+              assert len(list(p.glob('*.png')))==c['frames'] and hashlib.sha256((p/'frames.json').read_bytes()).hexdigest()==c['ptsManifestSHA256']
+              png_meta=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','stream=width,height,pix_fmt','-of','json',str(p/'000001.png')],stderr=subprocess.DEVNULL))['streams'][0]
+              assert (png_meta['width'],png_meta['height'])==(c['scaleWidth'],c['scaleHeight'])
+              got,n=digest(['ffmpeg','-v','error','-framerate',source['fps'],'-i',str(p/'%06d.png'),'-f','rawvideo','-pix_fmt','rgb24','-'])
+              assert n==c['frames']*c['scaleWidth']*c['scaleHeight']*3
+              print('DECODER_PRIMARY_RGB',suite,got,'EXPECTED_MATCH',got==c['rgb24SHA256'],'FRAMES',c['frames'],'PTS_MATCH true','PNG_PIXFMT',png_meta['pix_fmt'])
+              frames=c['frames'];w,h=c['scaleWidth'],c['scaleHeight'];crop=c['crop'];cw,ch=map(int,crop.split(':')[:2])
+              start,end=float(c['start']),float(c['end']);select=f"select='between(t,{start},{end})'"
+              base=['ffmpeg','-hide_banner','-loglevel','error','-ss',str(start-0.1),'-copyts','-i',str(path),'-map','0:v:0']
+              def stage(label,vf,pixfmt,outW,outH,cpu=None):
+                  args=base.copy()
+                  if cpu is not None:args[1:1]=['-cpuflags',cpu]
+                  args+=['-vf',vf,'-fps_mode','passthrough','-frames:v',str(frames),'-threads','2','-f','rawvideo','-pix_fmt',pixfmt,'-']
+                  hsh,sz=digest(args)
+                  b=outW*outH*frames*3 if pixfmt=='rgb24' else outW*outH*frames*3//2
+                  assert sz==b,(label,sz,b)
+                  print('DECODER_STAGE',suite,label,hsh,'RGB_EXPECTED_MATCH',hsh==c['rgb24SHA256'] if pixfmt=='rgb24' else 'n/a')
+              stage('native_yuv_default',select,'yuv420p',source['width'],source['height'])
+              stage('native_yuv_no_simd',select,'yuv420p',source['width'],source['height'],'0')
+              stage('crop_yuv_default',select+',crop='+crop,'yuv420p',cw,ch)
+              stage('scaled_yuv_default',select+',crop='+crop+',scale='+str(w)+':-2','yuv420p',w,h)
+              stage('rgb_direct_default',select+',crop='+crop+',scale='+str(w)+':-2','rgb24',w,h)
+              stage('rgb_direct_no_simd',select+',crop='+crop+',scale='+str(w)+':-2','rgb24',w,h,'0')
+              stage('rgb_direct_bitexact',select+',crop='+crop+',scale='+str(w)+':-2:flags=bicubic+bitexact','rgb24',w,h)
+              stage('rgb_direct_bitexact_accurate_no_simd',select+',crop='+crop+',scale='+str(w)+':-2:flags=bicubic+bitexact+accurate_rnd','rgb24',w,h,'0')
+          print('SOURCE_ONLY_DECODER_DIAGNOSTIC_FINISHED_NO_MODEL')
+          PY
+      - name: Clean local-only
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-qa" "$RUNNER_TEMP/arm-rgb-diag" "$RUNNER_TEMP/arm-diag-install.log"
