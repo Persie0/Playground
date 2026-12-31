@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/scienceworkout
-          ref: ee186c160f26874738f65c9bf7b3066b25e759cb
+          ref: 383a763dfd0136d67af70f7c9a28d9ed4528796c
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: private-app
@@ -25,9 +25,9 @@ jobs:
         working-directory: private-app
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "ee186c160f26874738f65c9bf7b3066b25e759cb"
+          test "$(git rev-parse HEAD)" = "383a763dfd0136d67af70f7c9a28d9ed4528796c"
           test "$(git rev-parse HEAD^)" = "9a47ba8df7f25be43ad2d9404e8a2f4a3d1d4628"
-          test "$(git rev-parse HEAD^{tree})" = "294403ddbc82477c51165b571f75cbe16f2279e3"
+          test "$(git rev-parse HEAD^{tree})" = "c0e41b2daf121249742cc0f9c1af7e0d5a0e3c36"
           diff -u <(printf '%s\n' kotlin/app/src/test/java/at/persie0/replab/PoseCameraPolicyTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraPrefillUiTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraUiTest.kt) <(git diff --name-only HEAD^ HEAD)
           grep -Fq 'reviewedNewCameraRoutes: Set<PoseRouteKey> = setOf(PoseRouteKey("bridge","side"))' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt
           test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt)" = "f977e6a1281b7d0e4c9a9b7402d970cc485effa0"
@@ -73,7 +73,7 @@ jobs:
           status=0
           ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PoseCameraPolicyTest' --tests '*ReviewedWeightedCameraUiTest' --tests '*ReviewedWeightedCameraPrefillUiTest' >"$RUNNER_TEMP/weighted-front-red.log" 2>&1 || status=$?
           python3 - "$status" <<'PY'
-          import sys,pathlib,xml.etree.ElementTree as ET,re
+          import sys,pathlib,xml.etree.ElementTree as ET,re,os
           expected={'PoseCameraPolicyTest':7,'ReviewedWeightedCameraUiTest':5,'ReviewedWeightedCameraPrefillUiTest':5}
           seen={}
           verdict={}
@@ -89,6 +89,12 @@ jobs:
                   verdict[name]=fail
                   print('ANDROID_REVIEWED_ROUTE_RED_CASE',cls,name,'FAIL' if fail else 'PASS')
           print('ANDROID_REVIEWED_ROUTE_RED_AGGREGATE',seen,'GRADLE_EXIT',sys.argv[1])
+          if seen!=expected:
+              log=pathlib.Path(os.environ['RUNNER_TEMP']+'/weighted-front-red.log').read_text(errors='replace')
+              for line in log.splitlines():
+                  m=re.search(r'(PoseCameraPolicyTest|ReviewedWeightedCameraUiTest|ReviewedWeightedCameraPrefillUiTest)\.kt:(\d+):?(\d+)?',line)
+                  if m:print('RED_TEST_COMPILE_LOCATION',m.group(1),m.group(2),m.group(3))
+              print('GRADLE_COMPILE_FAILURE',bool(re.search('Compilation error|compileDebugUnitTestKotlin FAILED',log,re.I)),'DEPENDENCY_FAILURE',bool(re.search('Could not resolve|Could not GET|Could not download',log,re.I)))
           assert int(sys.argv[1]) != 0 and seen==expected
           for n in ('productionAllowlistBridgeAndReviewedWeightedFrontLeaveOriginalRoutesUnchanged','reviewedWeightedRouteRequiresPositiveActiveUnitLoadBeforeFeed','productionLateralFrontRequiresPositiveActiveUnitLoadBeforeFeed'):
               assert verdict.get(n) is True
