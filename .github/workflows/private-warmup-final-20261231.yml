@@ -1,0 +1,192 @@
+name: Private final warmup exact scope and native package verification
+on:
+  push:
+    branches: ['qa/private-warmup-final-20261231']
+    paths: ['.github/workflows/private-warmup-final-20261231.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/qa/private-warmup-final-20261231'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: android
+            os: ubuntu-latest
+            private_branch: qa/warmup-final-android-proof-20261231
+          - kind: swift
+            os: macos-26
+            private_branch: qa/warmup-final-swift-proof-20261231
+          - kind: art
+            os: ubuntu-latest
+            private_branch: qa/warmup-final-art-proof-20261231
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        if: matrix.kind == 'android'
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Verify exact authorized private source and native packaging
+        env:
+          REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          TARGET_BRANCH: ${{ matrix.private_branch }}
+          EXACT_SHA: dabb4708c556551aeaed207391fc526055ea6db4
+          KIND: ${{ matrix.kind }}
+          BASE_SHA: 435a5e73cc7eb3fdb1001654c68fc4e042276eac
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$REPO_TOKEN"
+          if ! curl --silent --fail --header "Authorization: Bearer $REPO_TOKEN" --header 'Accept: application/vnd.github+json' 'https://api.github.com/repos/Persie0/scienceworkout' | jq -e '.private==true and .permissions.push==true' >/dev/null; then
+            echo 'Private destination push permission unavailable; stopped.'
+            exit 1
+          fi
+          AUTH="$(printf 'x-access-token:%s' "$REPO_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$AUTH"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" clone --quiet --depth=2 --branch "$TARGET_BRANCH" https://github.com/Persie0/scienceworkout.git source >/dev/null 2>&1 || { echo 'Private checkout unavailable'; exit 1; }
+          cd source
+          test "$(git rev-parse HEAD)" = "$EXACT_SHA"
+          test "$(git branch --show-current)" = "$TARGET_BRANCH"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          unset REPO_TOKEN
+          out="$PWD/qa-native-warmup-proof/$KIND"
+          mkdir -p "$out"
+          printf 'Source SHA: %s\n' "$EXACT_SHA" > "$out/status.txt"
+          capture() {
+            local label="$1"; shift
+            local rc=0
+            "$@" > "$out/$label.log" 2>&1 || rc=$?
+            printf '%s exit=%s\n' "$label" "$rc" >> "$out/status.txt"
+          }
+          capture catalog bash -c 'node migration/export.mjs | diff -u resources/catalog.json -'
+          if [[ "$KIND" == android ]]; then
+            export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+            export ANDROID_SDK_ROOT="$ANDROID_HOME"
+            sdk="$(command -v sdkmanager || true)"
+            if test -z "$sdk"; then sdk="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -n1)"; fi
+            test -n "$sdk"
+            capture sdk "$sdk" "platforms;android-36" "build-tools;36.0.0"
+            capture gradle bash -c 'cd kotlin && ./gradlew :app:assembleDebug :app:testDebugUnitTest'
+            capture junit python3 -c 'import glob,xml.etree.ElementTree as ET; files=glob.glob("kotlin/app/build/test-results/testDebugUnitTest/TEST-*.xml"); assert files; roots=[ET.parse(f).getroot() for f in files]; print({k:sum(int(r.attrib.get(k,0)) for r in roots) for k in ("tests","failures","errors","skipped")}); print("warmup:",[(r.attrib.get("name"),r.attrib.get("tests"),r.attrib.get("failures"),r.attrib.get("errors")) for r in roots if "WarmupReadyUiTest" in r.attrib.get("name","")]); assert all(int(r.attrib.get("failures",0))+int(r.attrib.get("errors",0))==0 for r in roots)'
+            capture packaging python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,json
+          apks=list(Path('kotlin/app/build/outputs/apk/debug').glob('*.apk'))
+          assert len(apks)==1
+          with zipfile.ZipFile(apks[0]) as z:
+              data=Path('resources/catalog.json').read_bytes()
+              assert z.read('assets/catalog.json')==data
+              ids=json.loads(data)['warmupDedicatedIds']
+              assert len(ids)==len(set(ids))==15
+              for id in ids:
+                  for path in [f'moves/{id}.webp',f'moves/{id}-motion.webp']+[f'angles/{v}/{id}.webp' for v in ['front','side','rear']]:
+                      expected=Path('resources',path).read_bytes()
+                      assert z.read('assets/'+path)==expected
+                      assert Path('old/public',path).read_bytes()==expected
+              all_resources=[p for p in Path('resources').rglob('*') if p.is_file()]
+              assert len(all_resources)==401
+              for f in all_resources:
+                  assert z.read('assets/'+str(f.relative_to('resources')))==f.read_bytes()
+              print('Verified all 401 shared resources, including exact 75 dedicated warmup WebPs and catalogue, inside debug APK')
+          PY
+          elif [[ "$KIND" == swift ]]; then
+            capture foundation bash -c './swift/check.sh'
+            capture pose-parity bash -c 'sh swift/check-pose-parity.sh'
+            capture xcodegen brew install xcodegen
+            capture workspace bash -c 'cd swift && xcodegen generate && pod install --repo-update'
+            capture native-build bash -c "cd swift && xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build"
+            capture packaging python3 - <<'PY'
+          from pathlib import Path
+          import json
+          p=Path('swift/DerivedData/Build/Products/Debug-iphoneos/RepLab.app/resources')
+          data=Path('resources/catalog.json').read_bytes()
+          assert (p/'catalog.json').read_bytes()==data
+          ids=json.loads(data)['warmupDedicatedIds']
+          assert len(ids)==len(set(ids))==15
+          for id in ids:
+              for path in [f'moves/{id}.webp',f'moves/{id}-motion.webp']+[f'angles/{v}/{id}.webp' for v in ['front','side','rear']]:
+                  expected=Path('resources',path).read_bytes()
+                  assert (p/path).read_bytes()==expected
+                  assert Path('old/public',path).read_bytes()==expected
+          all_resources=[f for f in Path('resources').rglob('*') if f.is_file()]
+          assert len(all_resources)==401
+          for f in all_resources:
+              assert (p/f.relative_to('resources')).read_bytes()==f.read_bytes()
+          print('Verified all 401 shared resources, including exact 75 dedicated warmup WebPs and catalogue, inside unsigned iOS bundle')
+          PY
+          else
+            export QA_OUT="$out"
+            capture deps bash -c 'set -euo pipefail; cd old; npm ci; npx playwright install --with-deps chromium; sudo apt-get -y install imagemagick'
+            if ! grep -q '^deps exit=0$' "$out/status.txt"; then
+              echo 'Art dependencies unavailable' > "$out/dependency-blocker.txt"
+            else
+              export CHROMIUM="$(cd old && node -p "require('@playwright/test').chromium.executablePath()")"
+              baseline="/tmp/warmup-current-parent-$GITHUB_RUN_ID"
+              export BASELINE_PATH="$baseline"
+              capture baseline-worktree bash -c 'set -euo pipefail; git worktree add --detach "$BASELINE_PATH" "$BASE_SHA"; ln -s "$PWD/old/node_modules" "$BASELINE_PATH/old/node_modules"; cp old/art/qa-warmup-scope.mjs "$BASELINE_PATH/old/art/"'
+              capture scope bash -c 'set -euo pipefail; (cd "$BASELINE_PATH/old" && node art/qa-warmup-scope.mjs) > "$QA_OUT/baseline-vertices.json"; (cd old && node art/qa-warmup-scope.mjs) > "$QA_OUT/candidate-vertices.json"'
+              capture scope-compare python3 - <<'PY'
+          from pathlib import Path
+          import os,json
+          p=Path(os.environ['QA_OUT'])
+          def read(name):
+              return json.loads(next(line for line in (p/name).read_text().splitlines() if line.startswith('{"squat"')))
+          a=read('baseline-vertices.json'); b=read('candidate-vertices.json')
+          assert len(a)==67 and len(b)==74
+          changed=[k for k in a if a[k]!=b.get(k)]
+          print(f'{len(a)} existing x 24 mesh poses; changed: {changed}; candidate {len(b)} variants')
+          assert changed==['warmStepJack']
+          PY
+              capture dense bash -c 'cd old && node art/render.js --validate'
+              capture rerender bash -c 'set -euo pipefail; cd old; export ONLY=warmStepJack,warmSideReach,warmHipOpener,warmLegSwing,warmKneeHug,warmHeelSweep,warmAnkleRock,warmHeelToe; node art/render.js --still; node art/render.js --angles; node art/render.js; cd ..; git diff --exit-code -- old/public/moves old/public/angles resources/moves resources/angles'
+              capture resource-twins python3 - <<'PY'
+          import json
+          from pathlib import Path
+          ids=json.loads(Path('resources/catalog.json').read_text())['warmupDedicatedIds']
+          assert len(ids)==len(set(ids))==15
+          for id in ids:
+              for path in [f'moves/{id}.webp',f'moves/{id}-motion.webp']+[f'angles/{v}/{id}.webp' for v in ['front','side','rear']]:
+                  assert Path('resources',path).read_bytes()==Path('old/public',path).read_bytes()
+          print('75/75 exact warmup resource twins')
+          PY
+              rc=0; (cd "$baseline/old" && node --test --test-concurrency=1 unit-tests/*.test.js) > "$out/baseline-units.log" 2>&1 || rc=$?
+              printf 'Exact baseline unit exit=%s\n' "$rc" > "$out/unit-exits.log"
+              rc=0; (cd old && node --test --test-concurrency=1 unit-tests/*.test.js) > "$out/candidate-units.log" 2>&1 || rc=$?
+              printf 'Exact candidate unit exit=%s\n' "$rc" >> "$out/unit-exits.log"
+              capture unit-differential python3 - <<'PY'
+          import os,re
+          from pathlib import Path
+          p=Path(os.environ['QA_OUT'])
+          def read(name):
+              s=(p/name).read_text()
+              failures={re.sub(r' \([\d.]+ms\)$','',line[2:]) for line in s.splitlines() if line.startswith('✖ ') and line!='✖ failing tests:'}
+              print(name, *(line for line in s.splitlines() if line.startswith(('ℹ tests','ℹ pass','ℹ fail'))), sep='\n')
+              return failures
+          a=read('baseline-units.log'); b=read('candidate-units.log')
+          print('Baseline failures:'); print('\n'.join(sorted(a)))
+          print('Candidate failures:'); print('\n'.join(sorted(b)))
+          print('New candidate-only failures:', sorted(b-a))
+          print('Fixed:',sorted(a-b))
+          assert len(a)==12 and len(b)==11 and not (b-a)
+          assert a-b=={'low impact step jacks alternate genuine lifted side steps, planted supporting sole and synchronized arm raises'}
+          PY
+              git worktree remove --force "$baseline" >/dev/null 2>&1 || true
+              capture browser bash -c 'set -euo pipefail; cd old; npm run build; npm test; npm run build -- --mode native'
+              if test -d qa-warmup-proof/phones; then cp -R qa-warmup-proof/phones "$out/"; fi
+            fi
+          fi
+          git add "qa-native-warmup-proof/$KIND"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Private warmup native exact candidate verification [skip ci]' >/dev/null 2>&1
+          git diff --name-only "$EXACT_SHA" HEAD | python3 -c 'import os,sys; p=sys.stdin.read().splitlines(); prefix="qa-native-warmup-proof/"+os.environ["KIND"]+"/"; sys.exit(0 if p and all(x.startswith(prefix) for x in p) else 1)'
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push --quiet --force-with-lease="refs/heads/$TARGET_BRANCH:$EXACT_SHA" origin "HEAD:refs/heads/$TARGET_BRANCH" >/dev/null 2>&1 || { echo 'Private proof push rejected'; exit 1; }
+          if grep -Eq 'exit=[1-9][0-9]*' "$out/status.txt"; then
+            echo 'Native candidate verification has a failure; diagnostics saved privately.'
+            exit 1
+          fi
+          echo 'Native candidate verification passed. Exact package proof saved privately; no artifacts uploaded.'
