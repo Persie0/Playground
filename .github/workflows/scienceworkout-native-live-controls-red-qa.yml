@@ -1,0 +1,85 @@
+name: ScienceWorkout native live control negative regression (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-native-live-controls-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-native-live-controls-red-qa.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: dc5738c0874fefd2014dd8d59bdb45161aa55166
+  APP_BASE_SHA: 6b273f8f76892e8073aae33a36001ec42b1195e7
+  APP_TREE: e4e4d9aff4dd781d386fe7eb49f883087445ea5a
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Guard tests-only tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git -C private-app diff --name-only HEAD^ HEAD)" = "kotlin/app/src/test/java/at/persie0/replab/WorkoutControlsTest.kt"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Confirm three expected UI regressions; no raw output
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*WorkoutControlsTest' >"$RUNNER_TEMP/workout-controls-red.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, xml.etree.ElementTree as ET, re, os
+          expect={'liveBackPreservesSessionAndReleasesWake':'Missing workout control: ‹  Back','manualLogTargetIsAtLeast56Dp':'Set logging target below 56dp','cameraFinishTargetIsAtLeast56Dp':'Set logging target below 56dp'}
+          seen=set()
+          for f in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*WorkoutControlsTest.xml'):
+              for t in ET.parse(f).getroot().findall('testcase'):
+                  name=t.attrib.get('name','')
+                  if name not in expect: continue
+                  failure=t.find('failure')
+                  msg=failure.attrib.get('message','') if failure is not None else ''
+                  ok=expect[name] in msg
+                  print('LIVE_CONTROLS_EXPECTED_RED',name,ok)
+                  if not ok: 
+                      diagnostic='unexpected'
+                      if 'Missing workout control' in msg: diagnostic='unexpected_missing_control'
+                      elif 'Assertion' in msg: diagnostic='unexpected_assertion'
+                      elif 'IllegalState' in msg: diagnostic='unexpected_state'
+                      elif 'Exception' in msg: diagnostic='unexpected_exception'
+                      elif failure is None: diagnostic='passed_unexpectedly'
+                      print('LIVE_CONTROLS_RED_CATEGORY',name,diagnostic)
+                  else: seen.add(name)
+          if int(sys.argv[1])==0 or seen!=set(expect):
+              data=pathlib.Path(os.environ['RUNNER_TEMP']+'/workout-controls-red.log').read_text(errors='replace')
+              flags={'compile':'compilation error|compileDebugKotlin.*FAILED|unresolved reference','dependency':'could not resolve|could not download','network':'timed out|connection reset','test':'there were failing tests'}
+              print('NATIVE_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified')
+              for line in data.splitlines():
+                  if not line.startswith('e: '): continue
+                  m=re.search(r'WorkoutControlsTest\.kt:(\d+):(\d+)',line)
+                  if m: print('TEST_COMPILE_LOCATION',m.group(1),m.group(2))
+              sys.exit(1)
+          print('THREE_EXPECTED_LIVE_CONTROLS_FAILURES_CONFIRMED')
+          PY
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/workout-controls-red.log"
