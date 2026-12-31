@@ -1,0 +1,87 @@
+name: ScienceWorkout CDC Leg Press source admission only visual-only fixture QA (no upload)
+on:
+  push:
+    branches: [ci/scienceworkout-native-leg-press-cdc-source-admission-diagnostic-20261231]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scienceworkout-native-leg-press-cdc-source-admission-diagnostic-20261231
+  cancel-in-progress: false
+env:
+  APP_BASE_SHA: '43d2c626ecf7521ebf2e45782ad98d85d4037059'
+  APP_SHA: '7f20ca95187c485109e0483b3d8262c0852d610a'
+jobs:
+  replay:
+    name: ${{ matrix.suite }} CDC Leg Press source admission only
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        suite: [legPressCdcFull]
+    env:
+      QA_SUITE: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 8
+          path: private-app
+      - name: Verify exact current production analyzer and unchanged selected reference sources and exact CDC Leg Press source admission only visual fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "dc232aaff79d607a459430cb0d415760710f56d9"
+          python3 - <<'PY'
+          import os,subprocess
+          expected=set(["qa/migrated-pose/prepare_leg_press_cdc_source.py","qa/migrated-pose/leg-press-cdc-plan.json","qa/migrated-pose/prepare_leg_press_native.py"])
+          actual=set(subprocess.check_output(['git','-C','private-app','diff','--name-only',os.environ['APP_BASE_SHA'],os.environ['APP_SHA']],text=True).splitlines())
+          assert expected==actual
+          pins={"qa/migrated-pose/prepare_leg_press_cdc_source.py":"94bc48e9e584ef24664f92ff0cbd0faa85185fe5","qa/migrated-pose/leg-press-cdc-plan.json":"88bd3091bcab692882ea67ba1de1fea15d85f00f","qa/migrated-pose/prepare_leg_press_native.py":"785f9ce4b0fd3a4295f91b3500f8f8824008ecad"}
+          pins.update({"kotlin/app/src/main/java/at/persie0/replab/Camera.kt":"cc1923ed62d014eda2af5bf4158d6afd873ebcde","kotlin/app/src/main/java/at/persie0/replab/Pose.kt":"955af2a1da546b6de1b49613d5d20d388751021a","kotlin/app/src/main/java/at/persie0/replab/PoseInferenceRetry.kt":"0638c01da429c363f99a1969b8672788ed718b2d","kotlin/app/src/main/java/at/persie0/replab/PoseReferenceSession.kt":"be8f6f927ec5beaa4140cd10528a13ac8b66b0dc","kotlin/app/src/main/java/at/persie0/replab/PoseUpperReference.kt":"b067a22ccd39f41899e21f31a87dbb067ba61f95","kotlin/app/src/main/java/at/persie0/replab/PoseCycle.kt":"94245f051dc5f1dfab472669c98ad2d986dbfedb","kotlin/app/src/main/java/at/persie0/replab/PoseGeometry.kt":"523c4ad72f444718935dfd222b21c131cd8e5269","kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt":"347aeeeb352cb18f67f907a5e18f21227b3db0fe","kotlin/app/src/main/java/at/persie0/replab/PoseProfiles.kt":"4e3f04a65cd225572497326a9682ffa45dfc1aa9","kotlin/app/src/main/java/at/persie0/replab/PoseLegacyReference.kt":"3cd89a40990a6e0c7f3d2c48f0d01f92552f406c","kotlin/app/src/main/java/at/persie0/replab/PoseLowerReference.kt":"14eb26c468115ed5836ca97069f98b0baf1e8bf0","kotlin/app/src/main/java/at/persie0/replab/PoseCoreReference.kt":"e36e8b7a2d914e7b4019bde348de14af5f7ae13d","resources/pose-profiles.json":"68c8f97e3b336b765eda0f35041b23547bd5aba0","resources/pose_landmarker_lite.task":"09576a930167d58ba3cd759a1521a1f7b159b0f2"})
+          for path,sha in pins.items():
+              assert subprocess.check_output(['git','-C','private-app','hash-object',path],text=True).strip()==sha
+          print('Exact unchanged reference session/upper classifier and CDC Leg Press source admission only visual fixture')
+          PY
+      - name: Exact source admission only, sanitized stage markers
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-native-pose-qa"; mkdir -p "$Q"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update > "$Q/apt.log" 2>&1
+            sudo apt-get -qq install -y ffmpeg >> "$Q/apt.log" 2>&1
+          fi
+          PY=python3
+          if ! python3 -c "from PIL import Image" >/dev/null 2>&1; then
+            python3 -m venv "$Q/decoder-venv" > "$Q/pillow.log" 2>&1 && "$Q/decoder-venv/bin/python" -m pip install --quiet Pillow==11.3.0 >> "$Q/pillow.log" 2>&1 || { echo QA_FIXTURE_IMAGE_DECODER_UNAVAILABLE; exit 1; }
+            PY="$Q/decoder-venv/bin/python"
+          fi
+          result=0
+          for suite in legPressCdcFull legPressCdcDown; do
+            mkdir -p "$Q/$suite"
+            echo "CDC_SOURCE_ADMISSION_SUITE $suite"
+            if "$PY" private-app/qa/migrated-pose/prepare_leg_press_native.py "$Q/$suite" "$suite" > "$Q/$suite/prepare.log" 2>&1; then
+              grep -E '^LEG_PRESS_FIXTURE_STAGE_PASSED (source-download|source-prepare)$|^LEG_PRESS_EXACT_VISUAL_PTS_PINS_PASSED ' "$Q/$suite/prepare.log"
+            else
+              result=1
+              grep -E '^LEG_PRESS_FIXTURE_STAGE_(FAILED|PASSED) ' "$Q/$suite/prepare.log" || echo CDC_SOURCE_ADMISSION_FAILED_UNCLASSIFIED
+              if grep -q '^LEG_PRESS_FIXTURE_STAGE_FAILED source-download ' "$Q/$suite/prepare.log"; then
+                echo CDC_SHARED_SOURCE_DOWNLOAD_BLOCKED_NO_REPEAT
+                break
+              fi
+            fi
+          done
+          exit "$result"
+      - name: Remove all private source and raw temporary files
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/scienceworkout-native-pose-qa" "$GITHUB_WORKSPACE/private-app"
