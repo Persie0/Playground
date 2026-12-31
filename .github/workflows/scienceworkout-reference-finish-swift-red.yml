@@ -1,0 +1,62 @@
+name: ScienceWorkout source-extracted Swift reference finish red contract (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-reference-finish-swift-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-reference-finish-swift-red.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 730cc51f63e313720153c9cee16ea0dca946fe7d
+  APP_BASE_SHA: 904758c18f04baed59938811dd34a3ff355fa746
+  APP_TREE: a6d117a4549faf28b3b18f7424863b8d688770a8
+jobs:
+  ios-foundation:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify unchanged production and reproduce displayed-only save with exact reference Finish body
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' swift/Tests/ReferenceFinishRed/main.swift) <(git diff --name-only HEAD^ HEAD)
+          git diff --quiet HEAD^ HEAD -- swift/RepLab resources old kotlin
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+          mkdir -p "$RUNNER_TEMP/ref-finish-red"
+          python3 - <<'PY'
+          import pathlib,os,textwrap,hashlib
+          src=pathlib.Path('swift/RepLab/Camera.swift').read_text()
+          body='              monitor.stop()\n              trainer.record(token,camera:monitor.count,cameraPermit:permit)'
+          assert src.count(body)==1
+          assert body in src[src.index('if let option=selected,option.reference'):src.index('}.disabled(monitor.switching')]
+          fixture=pathlib.Path('swift/Tests/ReferenceFinishRed/main.swift').read_text()
+          marker='// QA_INSERT_EXACT_CURRENT_REFERENCE_FINISH_RECORD_BODY'
+          assert fixture.count(marker)==1
+          tmp=pathlib.Path(os.environ['RUNNER_TEMP'])/'ref-finish-red'/'main.swift'
+          tmp.write_text(fixture.replace(marker,textwrap.dedent(body),1))
+          print('SWIFT_EXACT_REFERENCE_UI_FINISH_BODY_SHA256',hashlib.sha256(body.encode()).hexdigest())
+          PY
+          status=0
+          swiftc swift/RepLab/Training.swift swift/RepLab/Session.swift swift/RepLab/Pose*.swift "$RUNNER_TEMP/ref-finish-red/main.swift" -o "$RUNNER_TEMP/ref-finish-red/run" >"$RUNNER_TEMP/ref-finish-red/build.log" 2>&1 || status=$?
+          if [ "$status" != 0 ];then echo SWIFT_RED_CONTRACT_COMPILE_FAILED; exit 1;fi
+          ulimit -c 0
+          status=0
+          "$RUNNER_TEMP/ref-finish-red/run" >"$RUNNER_TEMP/ref-finish-red/result.log" 2>&1 || status=$?
+          test "$status" = 1
+          grep -qx SWIFT_REFERENCE_FINISH_RED_DISPLAYED_1_ACTUAL_ACCEPTED_2 "$RUNNER_TEMP/ref-finish-red/result.log"
+          echo SWIFT_REFERENCE_FINISH_EXPECTED_RED_ACTUAL_SESSION2_DISPLAY1_SAVED1
+      - name: Clean private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/ref-finish-red"
