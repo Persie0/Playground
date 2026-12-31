@@ -1,0 +1,44 @@
+name: ScienceWorkout Swift Chair selection red (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-swift-chair-selection-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-swift-chair-selection-red.yml
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact private QA red control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 577ffa0317dcff5e772de54f87f28a2f8e6fa7dd
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Prove old first-complete side choice fails new Swift regression
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "577ffa0317dcff5e772de54f87f28a2f8e6fa7dd"
+          test "$(git rev-parse HEAD^)" = "b49c9707dd24a079bc4ae41748840eab472ecb0b"
+          test "$(git rev-parse HEAD^{tree})" = "0d7296a305cb3a559aa1a02cd4fd0e3d22e52e9d"
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 2
+          swiftc swift/Tests/ChairSideSelection/LegacyPose.swift swift/Tests/ChairSideSelection/main.swift -o "$RUNNER_TEMP/swift-chair-selection-red" >"$RUNNER_TEMP/swift-chair-selection-red-compile.log" 2>&1 || { echo SWIFT_RED_COMPILE_FAILED; exit 1; }
+          result=0
+          "$RUNNER_TEMP/swift-chair-selection-red" >"$RUNNER_TEMP/swift-chair-selection-red.log" 2>&1 || result=$?
+          grep '^CHAIR_SIDE_TEST_FAILED ' "$RUNNER_TEMP/swift-chair-selection-red.log"
+          test "$result" = 1
+          grep -qx 'CHAIR_SIDE_TEST_FAILED mirrored_near_right_survives_far_left_occlusion' "$RUNNER_TEMP/swift-chair-selection-red.log"
+          grep -qx 'CHAIR_SIDE_TEST_FAILED confidence_reversal_keeps_locked_side' "$RUNNER_TEMP/swift-chair-selection-red.log"
+          test "$(grep -c '^CHAIR_SIDE_TEST_FAILED ' "$RUNNER_TEMP/swift-chair-selection-red.log")" -eq 2
+          echo RED_EXPECTED_TWO_BEHAVIOR_REGRESSIONS
+      - name: Cleanup private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP"/swift-chair-selection-red*
