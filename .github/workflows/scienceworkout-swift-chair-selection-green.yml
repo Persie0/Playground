@@ -1,0 +1,94 @@
+name: ScienceWorkout Swift Chair selection green (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-swift-chair-selection-green-20261231
+    paths:
+      - .github/workflows/scienceworkout-swift-chair-selection-green.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: ec9ba1c56478dc86832c58c3c59a15b40d2a9c38
+  APP_BASE_SHA: b49c9707dd24a079bc4ae41748840eab472ecb0b
+  APP_TREE: 6f4719b819d80b29f8ba734d277ac39c3dd3c9df
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git -C private-app rev-parse HEAD:resources)" = "c3b31f3fb5508a882362305a2f6f1a239d2bb667"
+          diff -u <(printf '%s\n' swift/RepLab/Camera.swift swift/RepLab/Pose.swift swift/Tests/ChairSideSelection/main.swift swift/check.sh) <(git -C private-app diff --name-only HEAD^ HEAD)
+      - name: Run Foundation baseline and shared native pose fixture parity
+        run: |
+          set -euo pipefail
+          cd private-app
+          ulimit -c 0
+          ./swift/check.sh >"$RUNNER_TEMP/pose-parity-swift-baseline.log" 2>&1 || { echo SWIFT_FOUNDATION_BASELINE_FAILED; exit 1; }
+          grep -qx "SWIFT_CAMERA_RETRY_FIVE_CASES_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          echo SWIFT_CAMERA_RETRY_FIVE_CASES_PASSED
+          grep -qx "SWIFT_CHAIR_SIDE_SIX_CASES_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          echo SWIFT_CHAIR_SIDE_SIX_CASES_PASSED
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/pose-parity-swift-golden.log" 2>&1 || { echo SWIFT_GOLDEN_FOUNDATION_FAILED; exit 1; }
+          echo SWIFT_FOUNDATION_BASELINE_AND_SHARED_GOLDEN_PASSED
+      - name: Prepare XcodeGen and CocoaPods
+        run: |
+          set -euo pipefail
+          brew install xcodegen >"$RUNNER_TEMP/pose-parity-swift-brew.log" 2>&1 || { echo XCODEGEN_INSTALL_FAILED; exit 1; }
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/pose-parity-swift-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/pose-parity-swift-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+      - name: Compile unsigned iOS target with packaged reference asset
+        run: |
+          set -euo pipefail
+          cd private-app/swift
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/replab-pose-parity-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/pose-parity-swift-build.log" 2>&1 || { echo SWIFT_UI_BUILD_FAILED; exit 1; }
+          python3 - <<'PY'
+          import json, pathlib, os
+          root=pathlib.Path('../resources')
+          packaged=pathlib.Path(os.environ['RUNNER_TEMP'])/'replab-pose-parity-derived/Build/Products/Debug-iphoneos/RepLab.app/resources'
+          files=[p for p in root.rglob('*') if p.is_file()]
+          assert len(files)==366
+          for f in files:
+              p=f.relative_to(root)
+              assert (packaged/p).read_bytes()==f.read_bytes(),str(p)
+          assert not (packaged/'pose-golden-v1.json').exists()
+          print('IOS_PACKAGED_ALL_366_CURRENT_ASSETS_EXACT')
+          PY
+          echo UNSIGNED_IOS_BUILD_PASSED
+      - name: Emit only allowlisted diagnostic categories
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, os, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('baseline','golden','build','pods','gen','brew'):
+              f=root/('pose-parity-swift-'+name+'.log')
+              if not f.exists(): continue
+              data=f.read_text(errors='replace')
+              flags={'compiler':'error:','precondition':'Precondition failed|Assertion failed','scope':'cannot find.*in scope','member':'has no member','type':'cannot convert|cannot assign|does not conform|cannot infer','argument':'incorrect argument label|extra argument|missing argument','visibility':'inaccessible due','dependency':'could not resolve|unable to find a specification|could not find compatible versions','network':'timeout|timed out|connection reset','linker':'undefined symbols|linker command failed|framework not found'}
+              print('SWIFT_QA_'+name+':'+(','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified'))
+              for line in data.splitlines():
+                  if 'error:' not in line.lower(): continue
+                  loc=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseInferenceRetry|Camera|Pose|main)\.swift:(\d+):(\d+):',line)
+                  if loc:
+                      msg=line.split('error:',1)[-1]
+                      print('SWIFT_LOCATION',loc.group(1),loc.group(2),loc.group(3),','.join(k for k,v in flags.items() if re.search(v,msg,re.I)) or 'other')
+          PY
+      - name: Remove private source, derived data and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/replab-pose-parity-derived" "$RUNNER_TEMP"/pose-parity-swift-*.log
