@@ -1,0 +1,90 @@
+name: ScienceWorkout committed same-exercise active-unit camera load prefill green contract (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-reviewed-weighted-camera-prefill-green-20261231
+    paths:
+      - .github/workflows/scienceworkout-reviewed-weighted-camera-prefill-green.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 9e08e28c309927c783016c27e0183961133623b4
+  APP_BASE_SHA: ef5d49eba5543e82c91165ae7826ff25bf3641e5
+  APP_TREE: b0dfd4e509662c4273c82ba9d6320e5538c52f01
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          cd private-app
+          diff -u <(printf '%s\n' kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraPrefillUiTest.kt migration/QA_NATIVE_WEIGHTED_CAMERA.md) <(git diff --name-only HEAD^ HEAD)
+          git diff --quiet HEAD^ HEAD -- swift resources old kotlin/app/src/main/java/at/persie0/replab/Camera.kt kotlin/app/src/main/java/at/persie0/replab/Pose.kt
+          grep -Fq 'reviewedNewCameraRoutes: Set<PoseRouteKey> = setOf(PoseRouteKey("bridge","side"))' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Verify latest committed weighted camera load prefill and full prior weighted/snapshot suite
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests at.persie0.replab.ReviewedWeightedCameraPrefillUiTest --tests at.persie0.replab.ReviewedWeightedCameraUiTest --tests at.persie0.replab.ReferenceFinishSnapshotUiTest --tests at.persie0.replab.PoseCameraPolicyTest --tests at.persie0.replab.BridgeCameraUiTest >"$RUNNER_TEMP/pose-parity-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys,pathlib,xml.etree.ElementTree as ET,re,os
+          files=list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          failed=set()
+          for f in files:
+              a=ET.parse(f).getroot()
+              cls=a.attrib.get('name','').split('.')[-1]
+              if cls not in {'ReviewedWeightedCameraPrefillUiTest','ReviewedWeightedCameraUiTest','ReferenceFinishSnapshotUiTest','PoseCameraPolicyTest','BridgeCameraUiTest'}: raise AssertionError('unexpected suite')
+              for k in totals: totals[k]+=int(a.attrib.get(k,0))
+              for t in a.findall('testcase'):
+                  err=t.find('failure')
+                  if err is not None:
+                      method=t.attrib.get('name','')
+                      if re.fullmatch(r'[A-Za-z0-9_]{1,120}',method):
+                          failed.add((cls,method))
+                          print('UNEXPECTED_FAILURE',cls,method)
+                      for line in (err.text or '').splitlines():
+                          m=re.search(r'(?:ReviewedWeightedCameraPrefillUiTest|ReviewedWeightedCameraUiTest|ReferenceFinishSnapshotUiTest|PoseCameraPolicyTest|BridgeCameraUiTest|MainActivity|PoseCameraPolicy)\.kt:(\d+)',line)
+                          if m:print('FAILURE_SOURCE_LINE',m.group(1))
+          print('GREEN_AGGREGATE',totals,'gradle_exit',sys.argv[1])
+          data=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-parity-kotlin.log').read_text(errors='replace')
+          flags={'compile':'compilation error|compileDebugUnitTestKotlin.*FAILED|compileDebugKotlin.*FAILED|unresolved reference|type mismatch|only safe','dependency':'could not resolve|could not download|could not find|PKIX','network':'timed out|connection reset|connection refused|temporarily unavailable','sdk':'SDK location not found|license.*not accepted','test':'there were failing tests|testDebugUnitTest.*FAILED','resource':'no space left|daemon.*disappeared|out of memory|unable to create native thread','configuration':'configuration failed|could not determine dependencies','gradle':'Gradle build daemon|Could not initialize|Could not create'}
+          print('SAFE_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified')
+          for line in data.splitlines():
+              if not ('error' in line.lower() or line.lstrip().startswith('e: ') or ('\.kt' in line and ':' in line)):continue
+              m=re.search(r'(ReviewedWeightedCameraPrefillUiTest|ReviewedWeightedCameraUiTest|ReferenceFinishSnapshotUiTest|PoseCameraPolicyTest|BridgeCameraUiTest|MainActivity|PoseCameraPolicy)\.kt:(\d+):(\d+)',line)
+              if m:print('KOTLIN_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+          counts={ET.parse(f).getroot().attrib.get('name','').split('.')[-1]:int(ET.parse(f).getroot().attrib.get('tests',0)) for f in files}
+          assert totals=={'tests':19,'failures':0,'errors':0,'skipped':0} and int(sys.argv[1])==0 and not failed
+          assert counts=={'ReviewedWeightedCameraPrefillUiTest':5,'ReviewedWeightedCameraUiTest':3,'ReferenceFinishSnapshotUiTest':2,'PoseCameraPolicyTest':7,'BridgeCameraUiTest':2}
+          print('REVIEWED_WEIGHTED_COMMITTED_PREFILL_TARGETED_GREEN_NINETEEN_NO_ACTIVATION')
+          PY
+      - name: Remove private source, APK, screenshots and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-kotlin.log"
