@@ -1,0 +1,103 @@
+name: ScienceWorkout Android production reviewed Hammer/Lateral FRONT targeted green test (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-android-hammer-lateral-front-green-20261231
+    paths:
+      - .github/workflows/scienceworkout-android-hammer-lateral-front-green.yml
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private green candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: c8890ca0f2195eede41a6b7d88994cc20ce50573
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify exact three reviewed routes and unchanged analyzer
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "c8890ca0f2195eede41a6b7d88994cc20ce50573"
+          test "$(git rev-parse HEAD^)" = "9a47ba8df7f25be43ad2d9404e8a2f4a3d1d4628"
+          test "$(git rev-parse HEAD^{tree})" = "f2210b626c0e5070b2ad2cba6eed5d08fba9e24a"
+          diff -u <(printf '%s\n' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt kotlin/app/src/test/java/at/persie0/replab/PoseCameraPolicyTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraPrefillUiTest.kt kotlin/app/src/test/java/at/persie0/replab/ReviewedWeightedCameraUiTest.kt) <(git diff --name-only HEAD^ HEAD)
+          grep -Fq 'reviewedNewCameraRoutes: Set<PoseRouteKey> = setOf(PoseRouteKey("bridge","side"),PoseRouteKey("hammer","front"),PoseRouteKey("raise","front"))' kotlin/app/src/main/java/at/persie0/replab/PoseCameraPolicy.kt
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt)" = "f977e6a1281b7d0e4c9a9b7402d970cc485effa0"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prefetch exact public Robolectric runtime SDK and verify Maven checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=15-robolectric-13954326-i7
+          path="org/robolectric/android-all-instrumented/$v"
+          name="android-all-instrumented-$v"
+          host=https://maven-central.storage-download.googleapis.com/maven2
+          dst="$HOME/.m2/repository/$path"
+          mkdir -p "$dst"
+          for ext in jar pom; do
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 120 "$host/$path/$name.$ext" -o "$dst/$name.$ext.tmp"
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 30 "$host/$path/$name.$ext.sha1" -o "$dst/$name.$ext.sha1.tmp"
+            expected="$(tr -d '[:space:]' < "$dst/$name.$ext.sha1.tmp")"
+            [[ "$expected" =~ ^[0-9A-Fa-f]{40}$ ]]
+            test "$(sha1sum "$dst/$name.$ext.tmp" | awk '{print $1}')" = "${expected,,}"
+            if [ "$ext" = jar ]; then
+              test "${expected,,}" = d684f4e55d30465793a4a9e783f50266097b84df
+              test "$(stat -c %s "$dst/$name.$ext.tmp")" = 200643142
+            fi
+            mv "$dst/$name.$ext.tmp" "$dst/$name.$ext"
+            mv "$dst/$name.$ext.sha1.tmp" "$dst/$name.$ext.sha1"
+          done
+          echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
+          echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
+      - name: Exact production Hammer/Lateral route UI and additional legacy/Bridge controls
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PoseCameraPolicyTest' --tests '*ReviewedWeightedCameraUiTest' --tests '*ReviewedWeightedCameraPrefillUiTest' --tests '*BridgeCameraUiTest' --tests '*ReferenceFinishSnapshotUiTest' --tests '*PoseCameraPolicyUiTest' >"$RUNNER_TEMP/weighted-front-red.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys,pathlib,xml.etree.ElementTree as ET,re,os
+          expected={'PoseCameraPolicyTest':7,'ReviewedWeightedCameraUiTest':5,'ReviewedWeightedCameraPrefillUiTest':5,'BridgeCameraUiTest':2,'ReferenceFinishSnapshotUiTest':2,'PoseCameraPolicyUiTest':1}
+          seen={}
+          verdict={}
+          for f in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              root=ET.parse(f).getroot()
+              cls=root.get('name','').split('.')[-1]
+              if cls not in expected:continue
+              seen[cls]=int(root.get('tests',0))
+              for t in root.findall('testcase'):
+                  name=t.get('name','')
+                  if not re.fullmatch(r'[A-Za-z0-9_]{1,140}',name):continue
+                  fail=t.find('failure') is not None or t.find('error') is not None
+                  verdict[name]=fail
+                  print('ANDROID_REVIEWED_ROUTE_GREEN_CASE',cls,name,'FAIL' if fail else 'PASS')
+          print('ANDROID_REVIEWED_ROUTE_GREEN_AGGREGATE',seen,'GRADLE_EXIT',sys.argv[1])
+          if seen!=expected:
+              log=pathlib.Path(os.environ['RUNNER_TEMP']+'/weighted-front-red.log').read_text(errors='replace')
+              for line in log.splitlines():
+                  m=re.search(r'(PoseCameraPolicyTest|ReviewedWeightedCameraUiTest|ReviewedWeightedCameraPrefillUiTest)\.kt:(\d+):?(\d+)?',line)
+                  if m:print('RED_TEST_COMPILE_LOCATION',m.group(1),m.group(2),m.group(3))
+              print('GRADLE_COMPILE_FAILURE',bool(re.search('Compilation error|compileDebugUnitTestKotlin FAILED',log,re.I)),'DEPENDENCY_FAILURE',bool(re.search('Could not resolve|Could not GET|Could not download',log,re.I)))
+          assert int(sys.argv[1]) == 0 and seen==expected and len(verdict)==22 and not any(verdict.values())
+          print('PRODUCTION_HAMMER_LATERAL_FRONT_WEIGHTED_UI_AND_LEGACY_BRIDGE_CONTROLS_22_PASSED')
+          PY
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/weighted-front-red.log"
