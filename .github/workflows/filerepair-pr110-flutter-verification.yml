@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/filerepairapp
-          ref: 81827b413d323b81f3683695f898befae5067f29
+          ref: 022fc6c2173f4e7ccb9273d847ac2e97f54eb48b
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: source
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 81827b413d323b81f3683695f898befae5067f29
+          test "$(git rev-parse HEAD)" = 022fc6c2173f4e7ccb9273d847ac2e97f54eb48b
           rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
           cd rust_repair_bridge/rust
           rustup run 1.100.1 cargo build --locked > "$RUNNER_TEMP/fr-flutter-rust.log" 2>&1 || { echo "Rust bridge build failed"; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-flutter-rust.log" | sort -u || true; exit 1; }
@@ -110,10 +110,14 @@ jobs:
           tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
           counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
           print('Full Flutter result:',counts,'skipped:',sum(e.get('skipped',False) for e in tests),'completed:',bool(result),'success:',result[-1].get('success') if result else False)
+          names={e['test']['id']: e['test']['name'] for e in events if e.get('type')=='testStart' and isinstance(e.get('test'),dict)}
+          for e in tests:
+              if e.get('result')!='success':
+                  print('Test failure name fingerprint:',hashlib.sha256(names.get(e.get('testID'),'').encode()).hexdigest(),e.get('result'))
           for e in events:
               if e.get('type')=='error':
                   print('Test error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
-          assert result and result[-1].get('success') and counts['success']>=146 and counts['failure']==counts['error']==0
+          assert result and result[-1].get('success') and counts['success']>=148 and counts['failure']==counts['error']==0
           focused=[]
           for line in (root/'fr-flutter-focused.jsonl').read_text(errors='replace').splitlines():
               try:
