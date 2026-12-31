@@ -23,6 +23,14 @@ jobs:
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: source
+      - name: Checkout exact unchanged baseline without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/yoyilloall
+          ref: c36bcea7c8308485256867804ce5b1c360c1fae7
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: baseline
       - name: Verify source identity and content generation
         working-directory: source
         shell: bash
@@ -54,23 +62,38 @@ jobs:
           frc=$?
           flutter test --machine > "$RUNNER_TEMP/yoy-full.jsonl" 2>&1
           trc=$?
+          cd ../../../baseline/apps/yoyilloall
+          test "$(git rev-parse HEAD)" = c36bcea7c8308485256867804ce5b1c360c1fae7 || exit 1
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/yoy-baseline-pub.log" 2>&1
+          bprc=$?
+          if [ "$bprc" = 0 ]; then flutter test --machine > "$RUNNER_TEMP/yoy-baseline.jsonl" 2>&1; brc=$?; else brc=$bprc; fi
           set -e
-          echo "Flutter focused/full exit codes: $frc/$trc"
+          echo "Flutter focused/full/baseline exit codes: $frc/$trc/$brc"
           python3 - <<'PY'
           import json,hashlib,os,pathlib
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          for name in ('focused','full'):
+          def flatten(obj):
+              if isinstance(obj,dict): yield obj
+              elif isinstance(obj,list):
+                  for v in obj: yield from flatten(v)
+          def digest(s): return hashlib.sha256(str(s).encode()).hexdigest()
+          failures_by={}
+          for name in ('focused','full','baseline'):
               events=[]
               for line in (root/f'yoy-{name}.jsonl').read_text(errors='replace').splitlines():
-                  try: events.append(json.loads(line))
+                  try: events.extend(flatten(json.loads(line)))
                   except (ValueError,TypeError): pass
               result=[e for e in events if e.get('type')=='done']
               tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
               counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
               print(name, 'counts:', counts, 'completed:', bool(result), 'success:', result[-1].get('success') if result else False)
+              names={e.get('test',{}).get('id'):e.get('test',{}).get('name') for e in events if e.get('type')=='testStart'}
+              failures={digest(names.get(e.get('testID'))) for e in tests if e.get('result') in ('failure','error')}
+              failures_by[name]=failures
+              print(name,'failed test name SHA256:',sorted(failures))
               for e in events:
                   if e.get('type')=='error':
-                      print('Error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
-              assert result and result[-1].get('success') and counts['success']>0 and counts['failure']==counts['error']==0
+                      print(name,'error fingerprint:',digest(e.get('error')))
+          print('New failed test name SHA256:',sorted(failures_by['full']-failures_by['baseline']))
           PY
           test "$frc" = 0 && test "$trc" = 0
