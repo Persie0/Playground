@@ -1,0 +1,135 @@
+name: ScienceWorkout combined rotation exact fixture scheduler boundary targeted green (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-android-camera-reference-rotation-scheduler-20261231
+    paths:
+      - .github/workflows/scienceworkout-android-camera-reference-rotation-scheduler.yml
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private reference rotation candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 697af312bd484f527b9287eec6dfb2a9c12ac80f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify exact scoped close protocol and analyzer byte-exact
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "697af312bd484f527b9287eec6dfb2a9c12ac80f"
+          test "$(git rev-parse HEAD^)" = "e762bb8e3e04164f3d24f548f392d1e4e10e48ab"
+          test "$(git rev-parse HEAD^{tree})" = "a3a46390dcbd04d59c0eda2d53706e2e803b7b1b"
+          test "$(git diff --name-only HEAD^ HEAD)" = "kotlin/app/src/test/java/at/persie0/replab/ReferenceRotationSnapshotUiTest.kt"
+          git diff --quiet HEAD^ HEAD -- kotlin/app/src/main
+          python3 - <<'PY'
+          import pathlib,subprocess
+          path="kotlin/app/src/main/java/at/persie0/replab/Camera.kt"
+          before=subprocess.check_output(["git","show","HEAD^:"+path]).decode();after=pathlib.Path(path).read_text()
+          def analyze(s):return s[s.index("    private fun analyze("):s.index("    fun setReferenceSide(")]
+          assert analyze(before)==analyze(after)
+          print("PRODUCTION_ACTUAL_ANALYZER_BODY_UNCHANGED")
+          PY
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt)" = "073e69144b5eaa50baff2c676c80779037299f4e"
+          test "$(git hash-object kotlin/app/src/main/java/at/persie0/replab/Camera.kt)" = "01bfa6c1919efc751032280321c39a5851f3d8bd"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prefetch exact public Robolectric SDK with bounded official mirror fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=15-robolectric-13954326-i7
+          path="org/robolectric/android-all-instrumented/$v"
+          name="android-all-instrumented-$v"
+          dst="$HOME/.m2/repository/$path"
+          mkdir -p "$dst"
+          pin=d684f4e55d30465793a4a9e783f50266097b84df
+          success=false
+          for host in https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2; do
+            ok=true
+            for ext in jar pom; do
+              rm -f "$dst/$name.$ext.tmp" "$dst/$name.$ext.sha1.tmp"
+              if ! curl --fail --silent --show-error --retry 1 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 120 -H "Cache-Control: no-cache" "$host/$path/$name.$ext" -o "$dst/$name.$ext.tmp"; then
+                echo "ROBOLECTRIC_SOURCE_TRANSPORT_FAILED host=$host ext=$ext"; ok=false; break
+              fi
+              if ! curl --fail --silent --show-error --retry 1 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 30 "$host/$path/$name.$ext.sha1" -o "$dst/$name.$ext.sha1.tmp"; then
+                echo "ROBOLECTRIC_DIGEST_TRANSPORT_FAILED host=$host ext=$ext"; ok=false; break
+              fi
+              expected="$(tr -d '[:space:]' < "$dst/$name.$ext.sha1.tmp")"
+              actual="$(sha1sum "$dst/$name.$ext.tmp" | awk '{print $1}')"
+              if ! [[ "$expected" =~ ^[0-9A-Fa-f]{40}$ ]] || [ "$actual" != "${expected,,}" ]; then
+                echo "ROBOLECTRIC_DIGEST_MISMATCH host=$host ext=$ext"; ok=false; break
+              fi
+              if [ "$ext" = jar ]; then
+                if [ "${expected,,}" != "$pin" ]; then echo "ROBOLECTRIC_PIN_MISMATCH host=$host"; ok=false; break; fi
+                if [ "$(stat -c %s "$dst/$name.$ext.tmp")" != 200643142 ]; then echo "ROBOLECTRIC_SIZE_MISMATCH host=$host"; ok=false; break; fi
+              fi
+              echo "ROBOLECTRIC_EXACT_DIGEST_VERIFIED host=$host ext=$ext"
+            done
+            if [ "$ok" = true ]; then
+              for ext in jar pom; do
+                mv "$dst/$name.$ext.tmp" "$dst/$name.$ext"
+                mv "$dst/$name.$ext.sha1.tmp" "$dst/$name.$ext.sha1"
+              done
+              echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
+              echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
+              success=true
+              break
+            fi
+          done
+          test "$success" = true
+      - name: Actual reference held-worker repeated rotation and cancel, prior snapshot/Bridge/weighted/workout controls
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*CameraLandscapeAttachmentUiTest' --tests '*PoseClosedSnapshotUiTest' --tests '*ReferenceRotationSnapshotUiTest' --tests '*ReferenceFinishSnapshotUiTest' --tests '*BridgeCameraUiTest' --tests '*ReviewedWeightedCameraUiTest' --tests '*ReviewedWeightedCameraPrefillUiTest' --tests '*PoseCameraPolicyUiTest' --tests '*WorkoutControlsTest' >"$RUNNER_TEMP/rotation-red.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys,pathlib,xml.etree.ElementTree as ET,re,os
+          expected={'CameraLandscapeAttachmentUiTest':3,'PoseClosedSnapshotUiTest':2,'ReferenceRotationSnapshotUiTest':2,'ReferenceFinishSnapshotUiTest':2,'BridgeCameraUiTest':2,'ReviewedWeightedCameraUiTest':5,'ReviewedWeightedCameraPrefillUiTest':5,'PoseCameraPolicyUiTest':1,'WorkoutControlsTest':3}
+          seen={};verdict={};messages={}
+          for f in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              root=ET.parse(f).getroot()
+              cls=root.get('name','').split('.')[-1]
+              if cls not in expected:continue
+              seen[cls]=int(root.get('tests',0))
+              for t in root.findall('testcase'):
+                  name=t.get('name','')
+                  if not re.fullmatch(r'[A-Za-z0-9_]{1,140}',name):continue
+                  failure=t.find('failure')
+                  if failure is None: failure=t.find('error')
+                  verdict[name]=failure is not None
+                  if failure is not None:
+                      messages[name]=failure.get('message','')
+                      m=re.search(r'ReferenceRotationSnapshotUiTest\.kt:(\d+)',failure.text or '')
+                      if m:print('ROTATION_REFERENCE_GREEN_ASSERTION_LOCATION',name,m.group(1))
+                  print('ROTATION_REFERENCE_GREEN_CASE',cls,name,'FAIL' if verdict[name] else 'PASS')
+          print('ROTATION_REFERENCE_GREEN_AGGREGATE',seen,'GRADLE_EXIT',sys.argv[1])
+          if seen!=expected:
+              log=pathlib.Path(os.environ['RUNNER_TEMP']+'/rotation-red.log').read_text(errors='replace')
+              for line in log.splitlines():
+                  m=re.search(r'ReferenceRotationSnapshotUiTest\.kt:(\d+):?(\d+)?',line)
+                  if m:print('ROTATION_REFERENCE_GREEN_COMPILE_LOCATION',m.group(1),m.group(2))
+              print('GRADLE_COMPILE_FAILURE',bool(re.search('Compilation error|compileDebugUnitTestKotlin FAILED',log,re.I)),'DEPENDENCY_FAILURE',bool(re.search('Could not resolve|Could not GET|Could not download',log,re.I)))
+          assert int(sys.argv[1])==0 and seen==expected and len(verdict)==25 and not any(verdict.values())
+          print('COMBINED_ACTUAL_CLOSED_SNAPSHOT_REFERENCE_ROTATION_LANDSCAPE_AND_PRIOR_CONTROLS_25_PASSED')
+          PY
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/rotation-red.log"
