@@ -288,7 +288,31 @@ jobs:
           set -euo pipefail
           xcrun simctl boot "$BRIDGE_SIM_UDID" >"$RUNNER_TEMP/bridge-ios-boot.log" 2>&1 || true
           xcrun simctl bootstatus "$BRIDGE_SIM_UDID" -b >>"$RUNNER_TEMP/bridge-ios-boot.log" 2>&1 || { echo SIMULATOR_BOOT_FAILED; exit 1; }
-          xcrun simctl install "$BRIDGE_SIM_UDID" "$RUNNER_TEMP/bridge-ios-derived/Build/Products/Debug-iphonesimulator/PoseIntegrated.app" >"$RUNNER_TEMP/bridge-ios-install.log" 2>&1 || { echo SIMULATOR_INSTALL_FAILED; exit 1; }
+          app="$RUNNER_TEMP/bridge-ios-derived/Build/Products/Debug-iphonesimulator/PoseIntegrated.app"
+          test -d "$app" && test -f "$app/Info.plist"
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          binary=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")
+          test "$bundle" = at.persie0.replab.qa.bridgeintegrated && test -x "$app/$binary"
+          test "$(lipo -archs "$app/$binary" | grep -c arm64)" = 1
+          echo SIMULATOR_INSTALL_BUNDLE_STRUCTURE_VERIFIED
+          status=0
+          xcrun simctl install "$BRIDGE_SIM_UDID" "$app" >"$RUNNER_TEMP/bridge-ios-install.log" 2>&1 || status=$?
+          if [ "$status" -ne 0 ]; then
+              python3 - <<'PY'
+          import pathlib,os,re
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/bridge-ios-install.log').read_text(errors='replace')
+          for domain,code in re.findall(r'(?:domain[=: ]+|Domain: )([A-Za-z0-9._]+)[, ]+(?:code|Code)[=: ]+(-?[0-9]+)',s):
+              print('SIM_INSTALL_ERROR_DOMAIN_CODE',domain,code)
+          patterns={'bundle':'bundle|Info.plist|executable','signature':'signature|signing|entitlement','simulator':'boot|service|launchd|connection|device|timeout','storage':'disk|space|storage','permissions':'permission|denied','architecture':'architecture|unsupported|platform'}
+          print('SIM_INSTALL_ERROR_CATEGORIES',','.join(k for k,v in patterns.items() if re.search(v,s,re.I)) or 'other')
+          PY
+              echo SIMULATOR_INSTALL_RETRY_AFTER_BOOTSTATUS
+              xcrun simctl bootstatus "$BRIDGE_SIM_UDID" -b >"$RUNNER_TEMP/bridge-ios-boot-retry.log" 2>&1 || true
+              sleep 10
+              status=0
+              xcrun simctl install "$BRIDGE_SIM_UDID" "$app" >"$RUNNER_TEMP/bridge-ios-install-retry.log" 2>&1 || status=$?
+              test "$status" = 0 || { echo SIMULATOR_INSTALL_FAILED_AFTER_RETRY; exit 1; }
+          fi
           container=$(xcrun simctl get_app_container "$BRIDGE_SIM_UDID" at.persie0.replab.qa.bridgeintegrated data)
           mkdir -p "$container/Documents/bridge-inputs"
           cp "$RUNNER_TEMP/bridge-ios-integrated/Inputs/"* "$container/Documents/bridge-inputs/"
