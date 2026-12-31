@@ -40,6 +40,27 @@ jobs:
           packages: platform-tools
       - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prefetch exact public Robolectric runtime SDK and verify Maven checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=15-robolectric-13954326-i7
+          path="org/robolectric/android-all-instrumented/$v"
+          name="android-all-instrumented-$v"
+          host=https://repo.maven.apache.org/maven2
+          dst="$HOME/.m2/repository/$path"
+          mkdir -p "$dst"
+          for ext in jar pom; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 "$host/$path/$name.$ext" -o "$dst/$name.$ext.tmp"
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 --max-time 60 "$host/$path/$name.$ext.sha1" -o "$dst/$name.$ext.sha1.tmp"
+            expected="$(tr -d '[:space:]' < "$dst/$name.$ext.sha1.tmp")"
+            [[ "$expected" =~ ^[0-9A-Fa-f]{40}$ ]]
+            test "$(sha1sum "$dst/$name.$ext.tmp" | awk '{print $1}')" = "${expected,,}"
+            mv "$dst/$name.$ext.tmp" "$dst/$name.$ext"
+            mv "$dst/$name.$ext.sha1.tmp" "$dst/$name.$ext.sha1"
+          done
+          echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
+          echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
       - name: Native debug compile and all JVM/Robolectric tests (aggregate only)
         working-directory: private-app/kotlin
         shell: bash
