@@ -1,0 +1,71 @@
+name: ScienceWorkout permission rotation exact red diagnostic (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-native-wiring-rotation-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-native-wiring-rotation-red.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: 62614341372798d3dae32aada196be2a8438fd8c
+  APP_BASE_SHA: 9a7a508f6c0028ffd9f8be21bf14f8b6d71e9005
+  APP_TREE: 3d3c6962b45b283b8d5130680b6fbbe73f9a6fd2
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify exact original failing candidate
+        run: |
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Reproduce only original camera permission rotation test
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests at.persie0.replab.PoseCameraPolicyUiTest >"$RUNNER_TEMP/rotation-red.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, re, xml.etree.ElementTree as ET
+          files=list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*PoseCameraPolicyUiTest.xml"))
+          if len(files)!=1: print("ROTATION_RED_NOT_REPRODUCED");sys.exit(1)
+          x=ET.parse(files[0]).getroot()
+          print("ROTATION_EXACT_RED_TEST_COUNTS",x.attrib.get('tests'),x.attrib.get('failures'),x.attrib.get('errors'))
+          for case in x.findall('testcase'):
+              fail=case.find('failure')
+              if fail is None: fail=case.find('error')
+              if fail is None: continue
+              msg=fail.attrib.get('message','')
+              allowed={'Resume workout','Skip','Camera','Allow camera','Use Manual','Log set','Front view','Side view','Working side','java.lang.AssertionError'}
+              print('ROTATION_FAILURE_KNOWN_LABEL',msg if msg in allowed else 'unclassified')
+              typ=fail.attrib.get('type','')
+              if re.fullmatch(r'[A-Za-z0-9._$]{1,120}',typ): print('ROTATION_FAILURE_TYPE',typ)
+              for line in (fail.text or '').splitlines():
+                  m=re.search(r'PoseCameraPolicyUiTest\.kt:(\d+)',line)
+                  if m: print('ROTATION_FAILURE_SOURCE_LINE',m.group(1))
+          if int(sys.argv[1])==0 or int(x.attrib.get('tests',0))!=1 or int(x.attrib.get('failures',0))+int(x.attrib.get('errors',0))!=1: sys.exit(1)
+          print("EXACT_ORIGINAL_ROTATION_RED_REPRODUCED")
+          PY
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/rotation-red.log"
