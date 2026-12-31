@@ -1,0 +1,130 @@
+name: ScienceWorkout independent Chair side-chain diagnostic QA (no upload)
+on:
+  push:
+    branches: [ci/scienceworkout-native-independent-chair-side-diagnostic-20261231]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scienceworkout-native-independent-chair-side-diagnostic-20261231
+  cancel-in-progress: false
+env:
+  APP_BASE_SHA: 'dc5ee786110a5caa3f2bdbb75044033151907fb0'
+  APP_SHA: '7bf6af1d8ea5e182fcf37bfa3379dc7d1a891d6a'
+jobs:
+  replay:
+    name: ${{ matrix.suite }} independent actual Chair side diagnostic
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [chairIndependent]
+    env:
+      QA_SUITE: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 8
+          path: private-app
+      - name: Verify unchanged production analyzer and exact Chair side diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "68c548a0f56bf89d13250aab6a54683326ecb7c9"
+          test "$(git -C private-app rev-parse HEAD^^)" = "b195530cc9012795f160309f7ca6e51e3e3b58b4"
+          python3 - <<'PY'
+          import os,subprocess
+          expected=set(["kotlin/app/src/androidTest/java/at/persie0/replab/NativeRawPoseCaptureTest.java","kotlin/app/src/androidTest/java/at/persie0/replab/NativeChairSideDiagnosticTest.java","kotlin/app/src/androidTest/java/at/persie0/replab/NativeChairSideDiagnosticObserver.java","qa/migrated-pose/run_chair_side_diagnostic.sh","qa/migrated-pose/independent-chair-native-baseline.json"])
+          actual=set(subprocess.check_output(['git','-C','private-app','diff','--name-only',os.environ['APP_BASE_SHA'],os.environ['APP_SHA']],text=True).splitlines())
+          assert expected==actual
+          pins={"kotlin/app/src/androidTest/java/at/persie0/replab/MigratedPoseReplayTest.java":"b065d84692fa1458cbe81aaee1badb1b7b8d6329","qa/migrated-pose/run_native_pose_replay.sh":"f8f1ab2b72ce0fa0cfafc2cd5fe4ce0209294ef4","qa/migrated-pose/extract_independent_chair.py":"f1d61b6902a62ae48c5beec5ce99e2359f96b4ee","qa/migrated-pose/prepare_independent_chair.py":"2eda9e834d37e3f649d1884881c01d4e0f0717a1","qa/migrated-pose/independent-chair-plan.json":"af7ec0cba466ee6e9c8dee0d68de3effe855d527","qa/migrated-pose/prepare_independent_chair_native.py":"e701ee1c0f4c57fa270464d7b66dc873a6460695","kotlin/app/src/androidTest/java/at/persie0/replab/NativeRawPoseCaptureTest.java":"3eeab1b1ee27c6c47be806ca61f44b87e5fa4ee8","kotlin/app/src/androidTest/java/at/persie0/replab/NativeChairSideDiagnosticTest.java":"784f60b006deff5e42c97051be6968186653d0b3","kotlin/app/src/androidTest/java/at/persie0/replab/NativeChairSideDiagnosticObserver.java":"fae3891728da47686d14a94b4b7e00daebe33518","qa/migrated-pose/run_chair_side_diagnostic.sh":"7423100a4aa65bac9bb163bd7bda69e310d20f22","qa/migrated-pose/independent-chair-native-baseline.json":"7ee78b28ad26d6bc06ca749c47cf7e796bd3872d"}
+          pins.update({'kotlin/app/src/main/java/at/persie0/replab/Camera.kt':'ada2bff131549958ec9658b107759d29f7dc7463','kotlin/app/src/main/java/at/persie0/replab/Pose.kt':'82ef957e563e2bd89f1fa168b3f40064fd0b8b61','kotlin/app/src/main/java/at/persie0/replab/PoseInferenceRetry.kt':'0638c01da429c363f99a1969b8672788ed718b2d'})
+          for path,sha in pins.items():
+              assert subprocess.check_output(['git','-C','private-app','hash-object',path],text=True).strip()==sha
+          print('Exact production analyzer and aggregate-only independent Chair side diagnostic')
+          PY
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+      - name: Prepare private test APKs
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-native-pose-qa"; mkdir -p "$Q"
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' > "$Q/sdk.log" 2>&1 || { echo QA_SDK_FAILED; exit 1; }
+          # Temporary runner-only test dependencies. Neither production source nor repo build file is committed.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('kotlin/app/build.gradle.kts');s=p.read_text();assert s.count('defaultConfig {')==1 and s.count('dependencies {')==1
+          s=s.replace('defaultConfig {','defaultConfig {\n        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"',1)
+          s=s.replace('dependencies {','dependencies {\n    androidTestImplementation("androidx.test:runner:1.7.0")\n    androidTestImplementation("androidx.test:core:1.7.0")\n    androidTestImplementation("junit:junit:4.13.2")',1);p.write_text(s)
+          PY
+          if ! (cd kotlin && ./gradlew :app:testDebugUnitTest --tests at.persie0.replab.ChairSideSelectionTest --tests at.persie0.replab.PoseInferenceRetryTest :app:assembleDebug :app:assembleDebugAndroidTest) > "$Q/build.log" 2>&1; then
+            python3 - "$Q/build.log" <<'PY'
+          import sys,re
+          data=open(sys.argv[1],errors='replace').read().lower()
+          labels={'dependency':r'could not resolve|could not find|could not download','java_compile':r'compiledebugandroidtestjavawithjavac|compilation failed|cannot find symbol','kotlin_compile':r'compiledebugkotlin|kotlin compilation','gradle':r'build failed with an exception','sdk':r'sdk location not found|license.*not accepted','oom':r'out of memory|no space left'}
+          print('QA_BUILD_FAILURE_CATEGORIES='+(','.join(k for k,v in labels.items() if re.search(v,data)) or 'unclassified'))
+          for line in data.splitlines():
+            m=re.search(r'(nativerawposecapturetest\.java|nativechairsidediagnostictest\.java|nativechairsidediagnosticobserver\.java):(\d+):\s*error:\s*(.*)',line)
+            if m:
+              category=next((k for k,v in {'symbol':r'cannot find symbol','type':r'incompatible types|cannot be converted','access':r'private access|not public','syntax':r'expected|illegal start','method':r'cannot be applied|no suitable method'}.items() if re.search(v,m.group(3))), 'other')
+              print('RAW_CAPTURE_JAVA_ERROR_LOCATION',m.group(2),category)
+          PY
+            exit 1
+          fi
+          cp kotlin/app/build/outputs/apk/debug/app-debug.apk "$Q/app.apk"
+          cp kotlin/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$Q/test.apk"
+          python3 - "$Q/app.apk" "$Q/test.apk" <<'PY'
+          import sys,zipfile,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as app, zipfile.ZipFile(sys.argv[2]) as test:
+            name='assets/pose_landmarker_lite.task'
+            assert app.getinfo(name).compress_type==zipfile.ZIP_STORED
+            assert hashlib.sha256(app.read(name)).hexdigest()=='59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'
+            assert 'lib/x86_64/libmediapipe_tasks_vision_jni.so' in app.namelist()
+            assert any(n.startswith('classes') and n.endswith('.dex') for n in test.namelist())
+          print('6 chair and 5 startup unit filters; exact model and x86_64 JNI verified')
+          PY
+      - name: Prepare pinned licensed silent/visual-only input
+        shell: bash
+        run: |
+          set -euo pipefail
+          Q="$RUNNER_TEMP/scienceworkout-native-pose-qa"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update > "$Q/apt.log" 2>&1
+            sudo apt-get -qq install -y ffmpeg >> "$Q/apt.log" 2>&1
+          fi
+          python3 private-app/qa/migrated-pose/prepare_independent_chair_native.py "$Q" > "$Q/prepare.log" 2>&1 || { echo QA_PINNED_INDEPENDENT_CHAIR_FIXTURE_UNAVAILABLE; exit 1; }
+          grep -qx 'INDEPENDENT_CHAIR_EXACT_VISUAL_PINS_PASSED clips=4 cases=36 frames=189' "$Q/prepare.log"
+          echo INDEPENDENT_CHAIR_EXACT_VISUAL_PINS_PASSED
+          echo 'Pinned licensed silent/visual-only input and native timestamps verified'
+      - name: Enable KVM
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Actual same-frame Chair current/left-only/right-only diagnostic
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          cores: 4
+          emulator-build: 16970787
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash private-app/qa/migrated-pose/run_chair_side_diagnostic.sh "$RUNNER_TEMP/scienceworkout-native-pose-qa"
+      - name: Remove all private source and raw temporary files
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/scienceworkout-native-pose-qa" "$GITHUB_WORKSPACE/private-app"
