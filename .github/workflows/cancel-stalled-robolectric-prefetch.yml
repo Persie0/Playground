@@ -1,0 +1,30 @@
+name: Cancel exact stalled public dependency prefetch
+on:
+  push:
+    branches: [ci/cancel-stalled-robolectric-prefetch-20261231]
+    paths: ['.github/workflows/cancel-stalled-robolectric-prefetch.yml']
+permissions:
+  actions: write
+jobs:
+  cancel:
+    if: github.repository == 'Persie0/Playground' && github.ref == 'refs/heads/ci/cancel-stalled-robolectric-prefetch-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel only the exact authorized stale run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Persie0/Playground
+          test "$GITHUB_REF" = refs/heads/ci/cancel-stalled-robolectric-prefetch-20261231
+          run=52963474567
+          url="https://api.github.com/repos/Persie0/Playground/actions/runs/$run"
+          response="$(curl -fsS --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "$url")"
+          echo "$response" | jq -e '.id==52963474567 and .head_sha=="abcbe008b325992788e57fd1c839380fab5bceb9" and .head_branch=="ci/scienceworkout-standing-prone-android-retry-20261231"' >/dev/null
+          status="$(echo "$response" | jq -r .status)"
+          if [ "$status" = completed ]; then echo EXACT_RUN_ALREADY_TERMINAL; exit 0; fi
+          code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --request POST --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "$url/cancel")"
+          test "$code" = 202
+          echo EXACT_STALLED_RUN_CANCELLATION_ACCEPTED
