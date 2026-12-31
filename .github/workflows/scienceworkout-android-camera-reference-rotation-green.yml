@@ -1,4 +1,4 @@
-name: ScienceWorkout reference accepted rotation count green (no upload)
+name: ScienceWorkout reference rotation categorical diagnosis on exact candidate (no upload)
 on:
   push:
     branches:
@@ -65,22 +65,55 @@ jobs:
           done
           echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
           echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
-      - name: Actual reference held-worker repeated rotation and cancel, prior snapshot/Bridge/weighted/workout controls
+      - name: Disposable categorical trace only, no product behavior changes
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('kotlin/app/src/main/java/at/persie0/replab/MainActivity.kt')
+          s=p.read_text()
+          def one(a,b):
+              global s
+              assert s.count(a)==1
+              s=s.replace(a,b)
+          one("        super.onConfigurationChanged(config)","        println(\"QA_ROT_CONFIG_PRE gen=$generation handler=${cameraRotationHandler!=null}\")\n        super.onConfigurationChanged(config)\n        println(\"QA_ROT_CONFIG_POST gen=$generation work=${screen==\"work\"} camera=${db.text(\"tracking\")==\"Camera\"} handler=${cameraRotationHandler!=null}\")")
+          one("        cameraRotationHandler = null\n        pose?.close()","        println(\"QA_ROT_SHOW gen=$generation carry=${rotationCarry?.count ?: -1}\")\n        cameraRotationHandler = null\n        pose?.close()")
+          one("        val carry = rotation?.takeIf { supported && selected?.view == it.view }","        val carry = rotation?.takeIf { supported && selected?.view == it.view }\n        println(\"QA_ROT_CAMERASET carryParam=${rotationCarry?.count ?: -1} valid=${carry?.count ?: -1} ref=${selected?.reference==true} gen=$generation\")")
+          one("        cameraRotationHandler = rotation@{\n            val choice = selected ?: return@rotation false","        cameraRotationHandler = rotation@{\n            val choice = selected ?: return@rotation false\n            println(\"QA_ROT_HANDLER token=$token gen=$generation ref=${choice.reference} switching=$switching offset=$offset count=$count destroyed=$isDestroyed finishing=$isFinishing\")")
+          one("            fun complete(raw:Int) {\n                if (token != generation","            fun complete(raw:Int) {\n                println(\"QA_ROT_COMPLETE raw=$raw offset=$offset token=$token gen=$generation epoch=${lock.current(epoch)} switching=$switching\")\n                if (token != generation")
+          p.write_text(s)
+          p=pathlib.Path('kotlin/app/src/main/java/at/persie0/replab/Camera.kt')
+          s=p.read_text()
+          one("        if (closed) { onCount(latestCount); return }","        println(\"QA_ROT_CAMERA_SNAPSHOT closed=$closed latest=$latestCount refCount=${referenceSession?.state?.count ?: -1}\")\n        if (closed) { onCount(latestCount); return }")
+          one("                host.runOnUiThread { onCount(count) }","                println(\"QA_ROT_CAMERA_WORKER_COUNT $count\")\n                host.runOnUiThread { println(\"QA_ROT_CAMERA_UI_COUNT $count\"); onCount(count) }")
+          one("    fun close() {\n        if (closed) return","    fun close() {\n        println(\"QA_ROT_CAMERA_CLOSE closed=$closed latest=$latestCount refCount=${referenceSession?.state?.count ?: -1}\")\n        if (closed) return")
+          one("    override fun onDetachedFromWindow() {\n        close()","    override fun onDetachedFromWindow() {\n        println(\"QA_ROT_CAMERA_DETACH closed=$closed latest=$latestCount refCount=${referenceSession?.state?.count ?: -1}\")\n        close()")
+          p.write_text(s)
+          p=pathlib.Path('kotlin/app/src/test/java/at/persie0/replab/ReferenceRotationSnapshotUiTest.kt')
+          s=p.read_text()
+          one("        activity.onConfigurationChanged(Configuration(activity.resources.configuration))","        val g=MainActivity::class.java.getDeclaredField(\"generation\").apply{isAccessible=true}\n        println(\"QA_ROT_TEST_BEFORE gen=${g.getInt(activity)} landscape=$landscape count0=${text(activity,\"0 /\")!=null} count1=${text(activity,\"1 /\")!=null}\")\n        activity.onConfigurationChanged(Configuration(activity.resources.configuration))\n        println(\"QA_ROT_TEST_AFTER gen=${g.getInt(activity)} adjusting=${text(activity,\"Adjusting camera\")!=null}\")")
+          p.write_text(s)
+          PY
+      - name: Exact unchanged reference assertions with categorical trace
         working-directory: private-app/kotlin
         shell: bash
         run: |
           set -euo pipefail
           status=0
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ReferenceRotationSnapshotUiTest' --tests '*ReferenceFinishSnapshotUiTest' --tests '*BridgeCameraUiTest' --tests '*ReviewedWeightedCameraUiTest' --tests '*ReviewedWeightedCameraPrefillUiTest' --tests '*PoseCameraPolicyUiTest' --tests '*WorkoutControlsTest' >"$RUNNER_TEMP/rotation-red.log" 2>&1 || status=$?
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ReferenceRotationSnapshotUiTest' >"$RUNNER_TEMP/rotation-red.log" 2>&1 || status=$?
           python3 - "$status" <<'PY'
           import sys,pathlib,xml.etree.ElementTree as ET,re,os
-          expected={'ReferenceRotationSnapshotUiTest':2,'ReferenceFinishSnapshotUiTest':2,'BridgeCameraUiTest':2,'ReviewedWeightedCameraUiTest':5,'ReviewedWeightedCameraPrefillUiTest':5,'PoseCameraPolicyUiTest':1,'WorkoutControlsTest':3}
+          expected={'ReferenceRotationSnapshotUiTest':2}
           seen={};verdict={};messages={}
           for f in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
               root=ET.parse(f).getroot()
               cls=root.get('name','').split('.')[-1]
               if cls not in expected:continue
               seen[cls]=int(root.get('tests',0))
+              for line in (root.findtext('system-out') or '').splitlines():
+                  m=re.search(r'(QA_ROT_[A-Z_]+(?: [A-Za-z0-9_=-]+)*)',line)
+                  if m:print(m.group(1))
               for t in root.findall('testcase'):
                   name=t.get('name','')
                   if not re.fullmatch(r'[A-Za-z0-9_]{1,140}',name):continue
@@ -99,8 +132,8 @@ jobs:
                   m=re.search(r'ReferenceRotationSnapshotUiTest\.kt:(\d+):?(\d+)?',line)
                   if m:print('ROTATION_REFERENCE_GREEN_COMPILE_LOCATION',m.group(1),m.group(2))
               print('GRADLE_COMPILE_FAILURE',bool(re.search('Compilation error|compileDebugUnitTestKotlin FAILED',log,re.I)),'DEPENDENCY_FAILURE',bool(re.search('Could not resolve|Could not GET|Could not download',log,re.I)))
-          assert int(sys.argv[1])==0 and seen==expected and len(verdict)==20 and not any(verdict.values())
-          print('REFERENCE_ROTATION_ACTUAL_HELD_PARTIAL_ACCEPTED_REPEAT_CANCEL_AND_PRIOR_CONTROLS_20_PASSED')
+          assert int(sys.argv[1])==0 and seen==expected and len(verdict)==2 and not any(verdict.values())
+          print('REFERENCE_ROTATION_CATEGORICAL_TRACE_TWO_TESTS_PASSED')
           PY
       - name: Remove private source and logs
         if: always()
