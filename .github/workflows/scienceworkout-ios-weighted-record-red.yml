@@ -1,0 +1,50 @@
+name: ScienceWorkout iOS weighted reference record gate red only (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-weighted-record-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-weighted-record-red.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: c24d76f5997bc15f170940229172445e632b677a
+  APP_BASE_SHA: 6803bbaf9721344b9ebb73fd980598e1c9f54d8e
+jobs:
+  red:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify test-only exact source and reproduce invalid load record
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = swift/Tests/main.swift
+          test "$(git hash-object swift/Tests/main.swift)" = "53e60d56d755f196e724ab520a24d0277a58996d"
+          test "$(git rev-parse HEAD:resources)" = "5774f8e4e8b2883b99e6b087583371f495bd98ac"
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = [PoseRouteKey(id:"bridge",view:"side")]' swift/RepLab/PoseCameraPolicy.swift
+          status=0
+          script -q /dev/null ./swift/check.sh >"$RUNNER_TEMP/weighted-record-red.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import pathlib,re,sys,os
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/weighted-record-red.log').read_text(errors='replace')
+          for marker in ('SWIFT_PRODUCTION_BRIDGE_SIDE_ACTUAL_AUTHORED_THREE_DRAINED_AND_LOGGED_ONCE','SWIFT_REVIEWED_LAYOUT_ACTUAL_ACCEPTED_ONE_PARTIAL_DISCARDED_AND_FINISH_ONCE_PASSED','SWIFT_WEIGHTED_REFERENCE_RECORD_INVALID_OR_MISSING_VIOLATIONS 12','SWIFT_WEIGHTED_REFERENCE_RECORD_VALID_VIOLATIONS 0'):
+              assert marker in s, marker
+              print(marker)
+          assert "Reviewed weighted camera record accepted invalid load or lost valid active-unit record" in s
+          assert "SWIFT_REVIEWED_WEIGHTED_REFERENCE_RECORD_LOAD_GATE_PASSED" not in s
+          print("EXACT_EXPECTED_WEIGHTED_RECORD_RED_12_INVALID_ACCEPTED_8_VALID_CONTROLS",sys.argv[1])
+          PY
+      - name: Clean local-only
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/weighted-record-red.log"
