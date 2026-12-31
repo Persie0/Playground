@@ -1,0 +1,61 @@
+name: ScienceWorkout simulator delegate source red contract (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-simulator-delegate-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-simulator-delegate-red.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: a18c024678edc7ca6baae004760fc639e67e3218
+  APP_BASE_SHA: a03b3835afeb143b9a425ac831e003f5f484b359
+  APP_TREE: 0bd923362100dd42c45a1e32f2e87217905488d3
+jobs:
+  ios-foundation:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Evaluate exact unconditional GPU initializer and preserve prior retry proof
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' swift/Tests/SimulatorDelegateRed/main.swift) <(git diff --name-only HEAD^ HEAD)
+          git diff --quiet HEAD^ HEAD -- swift/RepLab kotlin resources old
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+          mkdir -p "$RUNNER_TEMP/sim-delegate-red"
+          python3 - <<'PY'
+          import hashlib,pathlib,re,os
+          src=pathlib.Path('swift/RepLab/Camera.swift').read_text()
+          prefix=src.split('\nprivate final class PoseMonitor:')[0]
+          matches=re.findall(r'^  private var gpu = (.+)$',prefix,re.M)
+          assert matches==['true']
+          fixture=pathlib.Path('swift/Tests/SimulatorDelegateRed/main.swift').read_text()
+          assert fixture.count('QA_EXTRACT_CURRENT_GPU_INITIALIZER')==1
+          out=pathlib.Path(os.environ['RUNNER_TEMP'])/'sim-delegate-red'/'main.swift'
+          out.write_text(fixture.replace('QA_EXTRACT_CURRENT_GPU_INITIALIZER',matches[0]))
+          print('EXACT_CAMERA_GPU_INITIALIZER_EXTRACTED_SHA256',hashlib.sha256(matches[0].encode()).hexdigest())
+          PY
+          swiftc swift/RepLab/PoseInferenceRetry.swift swift/Tests/CameraRetry/main.swift -o "$RUNNER_TEMP/sim-delegate-red/retry"
+          "$RUNNER_TEMP/sim-delegate-red/retry" >"$RUNNER_TEMP/sim-delegate-red/retry.log"
+          grep -qx SWIFT_CAMERA_RETRY_FIVE_CASES_PASSED "$RUNNER_TEMP/sim-delegate-red/retry.log"
+          swiftc "$RUNNER_TEMP/sim-delegate-red/main.swift" -o "$RUNNER_TEMP/sim-delegate-red/run"
+          status=0
+          "$RUNNER_TEMP/sim-delegate-red/run" >"$RUNNER_TEMP/sim-delegate-red/result.log" 2>&1 || status=$?
+          test "$status" = 1
+          grep -qx SIMULATOR_DELEGATE_EXPECTED_RED_UNCONDITIONAL_GPU_TRUE "$RUNNER_TEMP/sim-delegate-red/result.log"
+          echo EXACT_UNCONDITIONAL_GPU_SOURCE_CONTRACT_RED_PRIOR_RETRY_FIVE_PASSED
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/sim-delegate-red"
