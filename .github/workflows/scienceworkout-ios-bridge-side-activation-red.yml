@@ -30,13 +30,18 @@ jobs:
           test "$(git rev-parse HEAD^{tree})" = "498e1a9329c4de86dc6c89d37025a8c466dd6c77"
           test "$(git diff --name-only HEAD^ HEAD)" = "swift/Tests/main.swift"
           grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+          git show HEAD^:swift/Tests/main.swift >swift/Tests/main.swift
+          ./swift/check.sh >"$RUNNER_TEMP/bridge-red-prior.log" 2>&1 || { echo PRIOR_BASELINE_FAILED; exit 1; }
+          grep -qx SWIFT_REFERENCE_FINISH_DRAINED_ACTUAL_SESSION_EXACTLY_ONCE_STALE_OFFSET_BOUNDS_PASSED "$RUNNER_TEMP/bridge-red-prior.log"
+          git show HEAD:swift/Tests/main.swift >swift/Tests/main.swift
+          git diff --quiet HEAD
           status=0
           ./swift/check.sh >"$RUNNER_TEMP/bridge-red.log" 2>&1 || status=$?
           python3 - "$status" <<'PY'
           import sys, pathlib, os
           s=pathlib.Path(os.environ['RUNNER_TEMP']+'/bridge-red.log').read_text(errors='replace')
           compile_ok='error:' not in s.lower() or 'Precondition failed' in s
-          prior='SWIFT_REFERENCE_FINISH_DRAINED_ACTUAL_SESSION_EXACTLY_ONCE_STALE_OFFSET_BOUNDS_PASSED' in s
+          prior='SWIFT_REFERENCE_FINISH_DRAINED_ACTUAL_SESSION_EXACTLY_ONCE_STALE_OFFSET_BOUNDS_PASSED' in pathlib.Path(os.environ['RUNNER_TEMP']+'/bridge-red-prior.log').read_text(errors='replace')
           expected='reviewed Bridge SIDE missing' in s and 'Precondition failed' in s
           print('BRIDGE_RED_EXIT',sys.argv[1],'PRIOR_SNAPSHOT_PASSED',prior,'EXPECTED_DEFAULT_POLICY_MISSING',expected,'COMPILE_STAGE_OK',compile_ok)
           assert int(sys.argv[1]) != 0 and prior and expected and compile_ok
