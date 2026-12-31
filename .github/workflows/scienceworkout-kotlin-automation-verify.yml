@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/scienceworkout
-          ref: 0c5c5bd0df2ba24adbc297b143d48e033d325290
+          ref: a264503baad38fae5a5dc57f442988c5b924a9a8
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: source
@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/firebase_tester_builder
-          ref: 09591d33f54b8410a33380a1499e01b9bcca3e2c
+          ref: 834a85fe44b270bc9e1f0b00531d5e808d5f3a7b
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: builder
@@ -43,8 +43,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C source rev-parse HEAD)" = 0c5c5bd0df2ba24adbc297b143d48e033d325290
-          test "$(git -C builder rev-parse HEAD)" = 09591d33f54b8410a33380a1499e01b9bcca3e2c
+          test "$(git -C source rev-parse HEAD)" = a264503baad38fae5a5dc57f442988c5b924a9a8
+          test "$(git -C builder rev-parse HEAD)" = 834a85fe44b270bc9e1f0b00531d5e808d5f3a7b
           python3 -m pip install --quiet pyyaml httplib2 google-api-python-client==2.204.1 google-auth requests
           cd builder
           python3 -m unittest discover -s tests > "$RUNNER_TEMP/science-builder-tests.log" 2>&1 || { grep -E '^Ran [0-9]+ tests? in |^FAILED' "$RUNNER_TEMP/science-builder-tests.log" || true; exit 1; }
@@ -86,7 +86,8 @@ jobs:
           trc=$?
           ./gradlew "${COMMON[@]}" :app:lintRelease > "$RUNNER_TEMP/science-native-lint.log" 2>&1
           lrc=$?
-          brc=0
+          ./gradlew "${COMMON[@]}" :app:bundleRelease > "$RUNNER_TEMP/science-native-bundle.log" 2>&1
+          brc=$?
           set -e
           python3 - <<'PY'
           import glob,hashlib,pathlib,xml.etree.ElementTree as ET
@@ -94,6 +95,7 @@ jobs:
           suites=[ET.parse(p).getroot().attrib for p in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
           totals={k:sum(int(a.get(k,0)) for a in suites) for k in ('tests','failures','errors','skipped')}
           print('Unit suite counts:',totals)
+          if totals['tests']<78 or any(totals[k] for k in ('failures','errors','skipped')): print('Required native suite not yet green')
           report=pathlib.Path('app/build/reports/lint-results-release.xml')
           if report.is_file():
               issues=ET.parse(report).getroot().findall('issue')
@@ -138,8 +140,7 @@ jobs:
             grep -E '^> Task :[A-Za-z0-9_:]+ FAILED$|^Execution failed for task .:[A-Za-z0-9_:]+.|^> (Could not resolve all|Could not download|SDK location not found|Android SDK is missing|Failed to find Build Tools|Failed to install)' "$log" | sed -E 's#(/home/runner/[^ ]+|/github/workspace/[^ ]+)#[path]#g' | head -10 || true
           done
           echo "Gradle exit codes: tests=$trc lint=$lrc bundle=$brc"
-          if [ "$trc" != 0 ] || [ "$lrc" != 0 ]; then exit 1; fi
-          exit 0
+          if [ "$trc" != 0 ] || [ "$lrc" != 0 ] || [ "$brc" != 0 ]; then exit 1; fi
           AAB_PATH=app/build/outputs/bundle/release/app-release.aab
           if ! test -s "$AAB_PATH"; then AAB_PATH=app/build/outputs/bundle/release/app-release-unsigned.aab; fi
           test -s "$AAB_PATH"
@@ -147,4 +148,9 @@ jobs:
           curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar -o "$RUNNER_TEMP/bundletool.jar"
           test "$(java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle="$AAB_PATH" --xpath=/manifest/@package | tr -d '\r\n')" = at.persie0.replab
           test "$(java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle="$AAB_PATH" --xpath=/manifest/@android:versionCode | tr -d '\r\n')" = 2
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          s=[ET.parse(p).getroot().attrib for p in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          assert sum(int(x.get('tests',0)) for x in s)>=78 and all(sum(int(x.get(k,0)) for x in s)==0 for k in ('failures','errors','skipped'))
+          PY
           echo "Verified native release bundle package/version and R8."
