@@ -46,11 +46,19 @@ jobs:
           grep -E '^test result: (ok|FAILED)\.' "$RUNNER_TEMP/fr73-focused.log" "$RUNNER_TEMP/fr73-full.log" | sed -E 's#^.*:test result:#test result:#' || true
           grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr73-focused.log" "$RUNNER_TEMP/fr73-full.log" | sed -E 's#^.*:error#error#' | sort -u || true
           python3 - <<'PY'
-          import os, pathlib, re
+          import os, pathlib, re, hashlib
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
           focused=(root/'fr73-focused.log').read_text(errors='replace')
           full=(root/'fr73-full.log').read_text(errors='replace')
           assert re.search(r'test result: ok\. 1 passed; 0 failed',focused), 'Expected focused PNG compressed payload regression'
+          for failed in re.findall(r'^test ([A-Za-z0-9_:]+) \.\.\. FAILED(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;',full)
+          sums=[sum(int(r[i]) for r in rows) for i in range(3)]
+          print('Rust total passed/failed/ignored:',*sums)
+          assert sums[0]>=642 and sums[1]==0, 'Expected full new Rust suite'
+          PY
+          test "$frc" = 0 && test "$trc" = 0
+, full, flags=re.M):
+              print('Failed regression ID SHA256:',hashlib.sha256(failed.encode()).hexdigest())
           rows=re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;',full)
           sums=[sum(int(r[i]) for r in rows) for i in range(3)]
           print('Rust total passed/failed/ignored:',*sums)
