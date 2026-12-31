@@ -1,0 +1,29 @@
+name: Public Robolectric Central artifact metadata only
+on:
+  push:
+    branches: [ci/public-robolectric-central-metadata-20261231]
+    paths: ['.github/workflows/public-robolectric-central-metadata.yml']
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare exact public SDK metadata (no JAR download)
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=15-robolectric-13954326-i7
+          path="org/robolectric/android-all-instrumented/$v/android-all-instrumented-$v.jar"
+          for host in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+            echo "PUBLIC_HOST=$host"
+            status=0
+            curl -fsSI --connect-timeout 10 --max-time 25 "$host/$path" > /tmp/metadata || status=$?
+            echo "HEAD_CURL_STATUS=$status"
+            grep -Ei '^(HTTP/|content-length:|x-goog-hash:)' /tmp/metadata || true
+            status=0
+            sha=$(curl -fsS --connect-timeout 10 --max-time 25 "$host/$path.sha1" | tr -d '[:space:]') || status=$?
+            echo "SHA_CURL_STATUS=$status"
+            if [[ "$sha" =~ ^[0-9A-Fa-f]{40}$ ]]; then echo "PUBLIC_SHA1=${sha,,}"; fi
+          done
