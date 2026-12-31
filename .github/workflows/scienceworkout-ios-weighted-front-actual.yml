@@ -12,7 +12,7 @@ env:
 jobs:
   ios-sim:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -58,6 +58,34 @@ jobs:
           cp private-app/swift/RepLab/Pose*.swift private-app/swift/RepLab/AssetLocation.swift "$RUNNER_TEMP/bridge-ios-integrated/Sources/"
           cp private-app/resources/pose_landmarker_lite.task private-app/resources/pose-profiles.json private-app/resources/catalog.json "$RUNNER_TEMP/bridge-ios-integrated/resources/"
           echo EXACT_PRIVATE_IOS_REFERENCE_SOURCES_NO_LIVE_ACTIVATION
+      - name: Build exact verified official FFmpeg 8.0.1 for source admission only
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v gpg >/dev/null || brew install gnupg >"$RUNNER_TEMP/ff801-gpg-install.log" 2>&1
+          dir="$RUNNER_TEMP/ff801"; mkdir "$dir"; cd "$dir"
+          export GNUPGHOME="$dir/keyring"; mkdir "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+          # Official release verification fingerprint from https://ffmpeg.org/download.html#releases
+          for name in ffmpeg-8.0.1.tar.xz ffmpeg-8.0.1.tar.xz.asc; do
+            curl --fail --location --silent --show-error --retry 2 --proto '=https' --tlsv1.2 --max-time 120 "https://ffmpeg.org/releases/$name" -o "$name"
+          done
+          curl --fail --location --silent --show-error --retry 2 --proto '=https' --tlsv1.2 --max-time 60 https://ffmpeg.org/ffmpeg-devel.asc -o ffmpeg-devel.asc
+          gpg --batch --import ffmpeg-devel.asc >"$RUNNER_TEMP/ff801-gpg-import.log" 2>&1
+          fp="$(gpg --batch --with-colons --fingerprint FCF986EA15E6E293A5644F10B4322F04D67658D8 | awk -F: '$1=="fpr"{print $10;exit}')"
+          test "$fp" = FCF986EA15E6E293A5644F10B4322F04D67658D8
+          gpg --batch --status-fd 1 --verify ffmpeg-8.0.1.tar.xz.asc ffmpeg-8.0.1.tar.xz >"$RUNNER_TEMP/ff801-gpg-status.log" 2>"$RUNNER_TEMP/ff801-gpg-verify.log" || { echo OFFICIAL_FFMPEG_SIGNATURE_FAILED; exit 1; }
+          grep -Eq '^\[GNUPG:\] VALIDSIG FCF986EA15E6E293A5644F10B4322F04D67658D8 ' "$RUNNER_TEMP/ff801-gpg-status.log"
+          test "$(shasum -a 256 ffmpeg-8.0.1.tar.xz | awk '{print $1}')" = "05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41"
+          echo OFFICIAL_FFMPEG_RELEASE_SIGNATURE_AND_EXACT_TARBALL_PIN_VERIFIED
+          tar -xf ffmpeg-8.0.1.tar.xz; cd ffmpeg-8.0.1
+          ./configure --prefix="$dir/local" --disable-autodetect --disable-network --disable-everything --disable-doc --disable-debug --disable-asm --disable-avdevice --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avfilter --enable-swscale --enable-swresample --enable-zlib --enable-protocol=file,pipe --enable-demuxer=mov,image2 --enable-muxer=image2,rawvideo --enable-decoder=h264,png --enable-encoder=png,rawvideo --enable-parser=h264,png --enable-filter=select,crop,scale,format,null,buffer,buffersink,setpts,hflip,trim,fps >"$RUNNER_TEMP/ff801-configure.log" 2>&1 || { echo FFMPEG801_CONFIGURE_FAILED; exit 1; }
+          make -j"$(sysctl -n hw.logicalcpu)" >"$RUNNER_TEMP/ff801-build.log" 2>&1 || { echo FFMPEG801_BUILD_FAILED; exit 1; }
+          make install >"$RUNNER_TEMP/ff801-install.log" 2>&1 || { echo FFMPEG801_INSTALL_FAILED; exit 1; }
+          "$dir/local/bin/ffmpeg" -version >"$RUNNER_TEMP/ff801-version.log"
+          grep -q '^ffmpeg version 8.0.1' "$RUNNER_TEMP/ff801-version.log"
+          grep -Eq '^libswscale +9\. +1\.100 / +9\. +1\.100' "$RUNNER_TEMP/ff801-version.log"
+          grep -E '^ffmpeg version|^libswscale|^libavcodec' "$RUNNER_TEMP/ff801-version.log"
+          echo "$dir/local/bin" >>"$GITHUB_PATH"
       - name: Admit exact existing pinned visual-only source and normalized RGB/PTS
         shell: bash
         env:
@@ -402,4 +430,4 @@ jobs:
              xcrun simctl uninstall "$BRIDGE_SIM_UDID" at.persie0.replab.qa.bridgeintegrated >/dev/null 2>&1 || true
              xcrun simctl shutdown "$BRIDGE_SIM_UDID" >/dev/null 2>&1 || true
           fi
-          rm -rf "$GITHUB_WORKSPACE/private-app" "$GITHUB_WORKSPACE/private-qa" "$RUNNER_TEMP/bridge-ios-integrated" "$RUNNER_TEMP/bridge-ios-derived" "$RUNNER_TEMP"/bridge-ios-*
+          rm -rf "$GITHUB_WORKSPACE/private-app" "$GITHUB_WORKSPACE/private-qa" "$RUNNER_TEMP/bridge-ios-integrated" "$RUNNER_TEMP/bridge-ios-derived" "$RUNNER_TEMP"/bridge-ios-* "$RUNNER_TEMP/ff801" "$RUNNER_TEMP"/ff801-*
