@@ -1,0 +1,115 @@
+name: ScienceWorkout Kotlin automation private verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/scienceworkout-kotlin-automation-verify.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact app candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: c7a4052547030f0fdb713dd06bffb027d379436c
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Checkout exact builder candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/firebase_tester_builder
+          ref: f13dba4aa48a991aeb590254b839082742028d2c
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: builder
+      - name: Checkout existing enforced release policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/firebase_tester_builder
+          ref: 0cd9231227c5a26c686916f68f8630ce5a465e6f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: release-policy
+          sparse-checkout: |
+            .github/scripts/verify_r8_min_scores.py
+          sparse-checkout-cone-mode: false
+      - name: Verify exact sources and workflow unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = c7a4052547030f0fdb713dd06bffb027d379436c
+          test "$(git -C builder rev-parse HEAD)" = f13dba4aa48a991aeb590254b839082742028d2c
+          python3 -m pip install --quiet pyyaml httplib2 google-api-python-client==2.204.1 google-auth requests
+          cd builder
+          python3 -m unittest discover -s tests > "$RUNNER_TEMP/science-builder-tests.log" 2>&1 || { grep -E '^Ran [0-9]+ tests? in |^FAILED' "$RUNNER_TEMP/science-builder-tests.log" || true; exit 1; }
+          grep -E '^Ran [0-9]+ tests? in |^OK$' "$RUNNER_TEMP/science-builder-tests.log"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Bootstrap Android SDK 36 when runner lacks sdkmanager
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}}"
+          if ! test -d "$SDK" || ! test -w "$SDK"; then SDK="$RUNNER_TEMP/android-sdk"; fi
+          mkdir -p "$SDK"
+          if ! test -x "$SDK/cmdline-tools/latest/bin/sdkmanager"; then
+            curl -fsSL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/android-tools.zip"
+            unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+            mkdir -p "$SDK/cmdline-tools/latest"
+            cp -a "$RUNNER_TEMP/android-tools/cmdline-tools/." "$SDK/cmdline-tools/latest/"
+          fi
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
+      - name: Build exact native app without Play publishing
+        working-directory: source/kotlin
+        shell: bash
+        run: |
+          set +e
+          chmod +x gradlew
+          COMMON=(--no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx3500m -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8')
+          ./gradlew "${COMMON[@]}" :app:testDebugUnitTest > "$RUNNER_TEMP/science-native-tests.log" 2>&1
+          trc=$?
+          ./gradlew "${COMMON[@]}" :app:lintRelease > "$RUNNER_TEMP/science-native-lint.log" 2>&1
+          lrc=$?
+          ./gradlew "${COMMON[@]}" :app:bundleRelease > "$RUNNER_TEMP/science-native-bundle.log" 2>&1
+          brc=$?
+          set -e
+          python3 - <<'PY'
+          import glob,hashlib,pathlib,xml.etree.ElementTree as ET
+          from collections import Counter
+          suites=[ET.parse(p).getroot().attrib for p in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          totals={k:sum(int(a.get(k,0)) for a in suites) for k in ('tests','failures','errors','skipped')}
+          print('Unit suite counts:',totals)
+          report=pathlib.Path('app/build/reports/lint-results-release.xml')
+          if report.is_file():
+              issues=ET.parse(report).getroot().findall('issue')
+              print('Lint counts:',dict(Counter(x.get('severity') for x in issues)))
+              print('Lint error IDs:',sorted(set(x.get('id') for x in issues if x.get('severity') in ('Error','Fatal'))))
+          assert totals['tests']>0 and totals['failures']==totals['errors']==0
+          PY
+          for log in "$RUNNER_TEMP"/science-native-*.log; do
+            grep -E '^> Task :[A-Za-z0-9_:]+ FAILED$|^Execution failed for task .:[A-Za-z0-9_:]+.|^> (Could not resolve all|Could not download|SDK location not found|Android SDK is missing|Failed to find Build Tools|Failed to install)' "$log" | sed -E 's#(/home/runner/[^ ]+|/github/workspace/[^ ]+)#[path]#g' | head -10 || true
+          done
+          echo "Gradle exit codes: tests=$trc lint=$lrc bundle=$brc"
+          test "$trc" = 0 && test "$lrc" = 0 && test "$brc" = 0
+          AAB_PATH=app/build/outputs/bundle/release/app-release.aab
+          if ! test -s "$AAB_PATH"; then AAB_PATH=app/build/outputs/bundle/release/app-release-unsigned.aab; fi
+          test -s "$AAB_PATH"
+          python3 "../../release-policy/.github/scripts/verify_r8_min_scores.py" "$AAB_PATH"
+          curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar -o "$RUNNER_TEMP/bundletool.jar"
+          test "$(java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle="$AAB_PATH" --xpath=/manifest/@package | tr -d '\r\n')" = at.persie0.replab
+          test "$(java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle="$AAB_PATH" --xpath=/manifest/@android:versionCode | tr -d '\r\n')" = 2
+          echo "Verified native release bundle package/version and R8."
