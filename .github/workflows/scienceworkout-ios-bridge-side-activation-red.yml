@@ -1,0 +1,44 @@
+name: ScienceWorkout iOS Bridge SIDE default-policy red contract (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-bridge-side-activation-red-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-bridge-side-activation-red.yml
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact private red fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 574898eb032912bb8813034c72694db9c752b1ec
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Exact one-file red contract and unchanged current source
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "574898eb032912bb8813034c72694db9c752b1ec"
+          test "$(git rev-parse HEAD^)" = "950205b34ff3560c0d355d29a23178ce84b03171"
+          test "$(git rev-parse HEAD^{tree})" = "498e1a9329c4de86dc6c89d37025a8c466dd6c77"
+          test "$(git diff --name-only HEAD^ HEAD)" = "swift/Tests/main.swift"
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = []' swift/RepLab/PoseCameraPolicy.swift
+          status=0
+          ./swift/check.sh >"$RUNNER_TEMP/bridge-red.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, os
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/bridge-red.log').read_text(errors='replace')
+          compile_ok='error:' not in s.lower() or 'Precondition failed' in s
+          prior='SWIFT_REFERENCE_FINISH_DRAINED_ACTUAL_SESSION_EXACTLY_ONCE_STALE_OFFSET_BOUNDS_PASSED' in s
+          expected='reviewed Bridge SIDE missing' in s and 'Precondition failed' in s
+          print('BRIDGE_RED_EXIT',sys.argv[1],'PRIOR_SNAPSHOT_PASSED',prior,'EXPECTED_DEFAULT_POLICY_MISSING',expected,'COMPILE_STAGE_OK',compile_ok)
+          assert int(sys.argv[1]) != 0 and prior and expected and compile_ok
+          PY
+          echo RED_DEFAULT_BRIDGE_SIDE_UNAVAILABLE_CONFIRMED
