@@ -1,0 +1,163 @@
+name: ScienceWorkout exact counted iOS legacy rotation and current Stitch native gate (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-legacy-rotation-sim-final-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-legacy-rotation-sim-final.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: ae98ebc08f51a45c95aa3766972829776ab9978a
+  APP_BASE_SHA: c2494d34958de59b9eac0d207a54d30ea090f4f2
+  APP_TREE: dbcb212aef35f6885b260f1a2337f9539e9e509e
+jobs:
+  ios-simulator:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify exact candidate and asset location tests
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          diff -u <(printf '%s\n' migration/QA_NATIVE_IOS_LEGACY_ROTATION.md swift/RepLab/Camera.swift swift/RepLab/PoseCameraPolicy.swift swift/Tests/PoseParity/main.swift swift/Tests/main.swift) <(git diff --name-only HEAD^ HEAD)
+          git diff --quiet HEAD^ HEAD -- resources old kotlin swift/RepLab/PoseInferenceRetry.swift
+          test "$(git rev-parse HEAD:resources)" = "$(git rev-parse HEAD^:resources)"
+          echo "CURRENT_RESOURCE_TREE $(git rev-parse HEAD:resources)"
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = [PoseRouteKey(id:"bridge",view:"side"),PoseRouteKey(id:"hammer",view:"front"),PoseRouteKey(id:"raise",view:"front")]' swift/RepLab/PoseCameraPolicy.swift
+          status=0
+          ./swift/check.sh >"$RUNNER_TEMP/layout-fix-foundation.log" 2>&1 || status=$?
+          if [ "$status" != 0 ]; then
+              echo SWIFT_FOUNDATION_FAILED
+              python3 - <<'PY'
+          import pathlib,re,os
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/layout-fix-foundation.log').read_text(errors='replace')
+          for l in s.splitlines():
+              m=re.search(r'(AssetLocation|main|RepLabApp|Camera)\.swift:(\d+):(\d+):',l)
+              if m and 'error:' in l:print('FOUNDATION_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+          print('FOUNDATION_PRECONDITION_FAILED',bool(re.search('Precondition failed|Assertion failed',s)))
+          PY
+              exit 1
+          fi
+          grep -qx SWIFT_ASSET_ROOT_NEW_LEGACY_NO_MIX_AND_ALL_LOADER_PATHS_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REVIEWED_CAMERA_RECORD_PERMIT_CONTRACT_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REFERENCE_FINISH_DRAINED_ACTUAL_SESSION_EXACTLY_ONCE_STALE_OFFSET_BOUNDS_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_SIMULATOR_ONLY_CPU_DEVICE_GPU_DEFAULT_POLICY_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/layout-fix-golden.log" 2>&1 || { echo SWIFT_GOLDEN_FAILED; exit 1; }
+          grep -qx INACTIVE_CAMERA_POLICY_AND_FEED_GENERATION_PASSED "$RUNNER_TEMP/layout-fix-golden.log"
+          grep -qx SWIFT_PRODUCTION_BRIDGE_SIDE_ACTUAL_AUTHORED_THREE_DRAINED_AND_LOGGED_ONCE "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REVIEWED_LAYOUT_ACTUAL_ACCEPTED_ONE_PARTIAL_DISCARDED_AND_FINISH_ONCE_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REVIEWED_WEIGHTED_REFERENCE_RECORD_LOAD_GATE_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REVIEWED_WEIGHTED_LOAD_ACTIVE_UNIT_PREFILL_EDIT_STALE_CONTROLS_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_REVIEWED_WEIGHTED_KEYBOARD_LAYOUT_SCOPE_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_PRODUCTION_WEIGHTED_FRONT_BOTH_ACTUAL_AUTHORED_DRAIN_AND_LOAD_ONCE_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          grep -qx SWIFT_LEGACY_AUTHORED_ROTATION_CARRY_AND_HISTORICAL_FINISH_CONTRACT_PASSED "$RUNNER_TEMP/layout-fix-foundation.log"
+          echo SWIFT_LEGACY_AUTHORED_ROTATION_CARRY_AND_HISTORICAL_FINISH_CONTRACT_PASSED
+          echo SWIFT_PRODUCTION_WEIGHTED_FRONT_BOTH_ACTUAL_AUTHORED_DRAIN_AND_LOAD_ONCE_PASSED
+          grep -qx SWIFT_PRODUCTION_CAMERA_POLICY_OLD_EIGHT_PLUS_BRIDGE_SIDE_AND_WEIGHTED_FRONT_ONLY_PASSED "$RUNNER_TEMP/layout-fix-golden.log"
+          grep -qx SWIFT_MANAGED_LEGACY_SINGLE_SIDE_POLICY_SCOPE_PASSED "$RUNNER_TEMP/layout-fix-golden.log"
+          echo SWIFT_MANAGED_LEGACY_SINGLE_SIDE_POLICY_SCOPE_PASSED
+          grep -qx SWIFT_REVIEWED_LAYOUT_MOUNT_ORDER_REPEATED_DRAIN_ZERO_OFFSET_STALE_CANCEL_PASSED "$RUNNER_TEMP/layout-fix-golden.log"
+          echo SWIFT_ASSET_RESOLVER_AND_PRIOR_BASELINE_GOLDEN_PASSED
+      - name: Build exact full app unsigned for simulator
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen >"$RUNNER_TEMP/layout-fix-brew.log" 2>&1
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/layout-fix-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/layout-fix-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+          grep -Fq 'MediaPipeTasksVision (0.10.35)' Podfile.lock
+          status=0
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath "$RUNNER_TEMP/layout-fix-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/layout-fix-build.log" 2>&1 || status=$?
+          if [ "$status" != 0 ];then
+              echo IOS_SIMULATOR_BUILD_FAILED
+              python3 - <<'PY'
+          import pathlib,re,os
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/layout-fix-build.log').read_text(errors='replace')
+          for l in s.splitlines():
+              m=re.search(r'(AssetLocation|RepLabApp|Camera|Session)\.swift:(\d+):(\d+):',l)
+              if m and 'error:' in l:print('BUILD_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+          PY
+              exit 1
+          fi
+          app="$RUNNER_TEMP/layout-fix-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          python3 check-package.py "$app" | tee "$RUNNER_TEMP/layout-fix-package.log"
+          grep -qx 'IOS_NONRESERVED_BUNDLE_AND_EXACT_PACKAGED_RESOURCE_FILES 402' "$RUNNER_TEMP/layout-fix-package.log"
+          echo IOS_FULL_SOURCE_SIMULATOR_PACKAGE_EXACT
+      - name: Host Foundation verifies actual assembled bundle identity and select simulator
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/layout-fix-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          cat >"$RUNNER_TEMP/layout-fix-identity.swift" <<'SWIFT'
+          import Foundation
+          let url=URL(fileURLWithPath:CommandLine.arguments[1])
+          let bundle=Bundle(url:url)
+          precondition(bundle?.bundleIdentifier=="at.persie0.replab")
+          print("HOST_FOUNDATION_BUNDLE_IDENTIFIER_EXPECTED")
+          SWIFT
+          swift "$RUNNER_TEMP/layout-fix-identity.swift" "$app"
+          xcrun simctl list devices available -j >"$RUNNER_TEMP/layout-fix-devices.json"
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['RUNNER_TEMP']+'/layout-fix-devices.json'))['devices']
+          choices=[(runtime,x) for runtime,devs in d.items() for x in devs if x.get('isAvailable',True) and x.get('name','').startswith('iPhone')]
+          assert choices
+          runtime,x=choices[-1]
+          print('SELECTED_IPHONE_SIMULATOR',x['name'],runtime)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('LAYOUT_SIM_UDID='+x['udid']+'\n')
+          PY
+      - name: Install and launch exact production simulator app; recognize catalog-driven screen only
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/layout-fix-derived/Build/Products/Debug-iphonesimulator/RepLab.app"
+          xcrun simctl boot "$LAYOUT_SIM_UDID" >"$RUNNER_TEMP/layout-fix-boot.log" 2>&1 || true
+          xcrun simctl bootstatus "$LAYOUT_SIM_UDID" -b >>"$RUNNER_TEMP/layout-fix-boot.log" 2>&1 || { echo SIMULATOR_BOOT_FAILED; exit 1; }
+          xcrun simctl install "$LAYOUT_SIM_UDID" "$app" >"$RUNNER_TEMP/layout-fix-install.log" 2>&1 || { echo SIMULATOR_INSTALL_FAILED; exit 1; }
+          echo EXACT_FULL_PRODUCTION_SIMULATOR_INSTALL_PASSED
+          xcrun simctl launch "$LAYOUT_SIM_UDID" at.persie0.replab >"$RUNNER_TEMP/layout-fix-launch.log" 2>&1 || { echo SIMULATOR_LAUNCH_FAILED; exit 1; }
+          echo EXACT_FULL_PRODUCTION_SIMULATOR_LAUNCH_PASSED
+          cat >"$RUNNER_TEMP/layout-fix-screen.swift" <<'SWIFT'
+          import Foundation
+          import Vision
+          let url=URL(fileURLWithPath:CommandLine.arguments[1])
+          let request=VNRecognizeTextRequest()
+          request.recognitionLevel = .accurate
+          try VNImageRequestHandler(url:url).perform([request])
+          let s=(request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:" ").lowercased()
+          let bad=s.contains("catalog could not be loaded")
+          let intro=s.contains("train with science") && s.contains("not guesswork") && s.contains("get started") && (s.contains("trackable progression") || s.contains("science-scored workouts"))
+          print("CATALOG_DRIVEN_INTRO_RECOGNIZED",intro,"CATALOG_ERROR_VISIBLE",bad)
+          exit(intro && !bad ? 0 : 1)
+          SWIFT
+          status=1
+          for i in $(seq 1 6); do
+              sleep 3
+              xcrun simctl io "$LAYOUT_SIM_UDID" screenshot "$RUNNER_TEMP/layout-fix-screen.png" >"$RUNNER_TEMP/layout-fix-screen.log" 2>&1 || continue
+              status=0
+              swift "$RUNNER_TEMP/layout-fix-screen.swift" "$RUNNER_TEMP/layout-fix-screen.png" || status=$?
+              if [ "$status" = 0 ]; then break; fi
+          done
+          test "$status" = 0
+          echo ACTUAL_EXACT_PRODUCTION_SIMULATOR_CATALOG_STARTUP_PASSED_NOT_PHYSICAL
+      - name: Remove simulator and private checkout without upload
+        if: always()
+        run: |
+          if [ -n "${LAYOUT_SIM_UDID:-}" ]; then
+              xcrun simctl terminate "$LAYOUT_SIM_UDID" at.persie0.replab >/dev/null 2>&1 || true
+              xcrun simctl uninstall "$LAYOUT_SIM_UDID" at.persie0.replab >/dev/null 2>&1 || true
+              xcrun simctl shutdown "$LAYOUT_SIM_UDID" >/dev/null 2>&1 || true
+          fi
+          rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP"/layout-fix-*
+
