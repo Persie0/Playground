@@ -96,7 +96,7 @@ jobs:
           print('EXACT_CAMERA_PROCESSING_BODY_SHA256',hashlib.sha256(body.encode()).hexdigest())
           print('QA_OBSERVER_ADDITION_REMOVES_TO_EXACT_PRODUCTION_BODY')
           target=pathlib.Path(os.environ['RUNNER_TEMP'])/'bridge-ios-integrated/Sources/CameraFeedQA.swift'
-          target.write_text(prefix+'\nfileprivate extension CameraFeed {\n  func qaCapture(_ buffer:CMSampleBuffer, observe:(PoseFrame,Int,PoseMovementState)->Void) {'+observed+'\n  }\n  func qaForceCPU(){gpu=false}\n  var qaGPU:Bool{gpu}\n  var qaOldCount:Int{counter.count}\n}\n')
+          target.write_text(prefix+'\nextension CameraFeed {\n  func qaCapture(_ buffer:CMSampleBuffer, observe:(PoseFrame,Int,PoseMovementState)->Void) {'+observed+'\n  }\n  func qaForceCPU(){gpu=false}\n  var qaGPU:Bool{gpu}\n  var qaOldCount:Int{counter.count}\n}\n')
           PY
           cd "$RUNNER_TEMP/bridge-ios-integrated"
           cat > project.yml <<'EOF'
@@ -274,7 +274,10 @@ jobs:
           for line in s.splitlines():
               if 'error:' not in line: continue
               m=re.search(r'(CameraFeedQA|Smoke|PoseReferenceSession|PoseCameraPolicy)\.swift:(\d+):(\d+):',line)
-              if m:print('INTEGRATED_COMPILER_LOCATION',m.group(1),m.group(2),m.group(3))
+              if m:
+                  msg=line.split('error:',1)[-1]
+                  flags={'access':'private|fileprivate|inaccessible|access level','type':'cannot convert|cannot assign|cannot infer|does not conform','argument':'incorrect argument|extra argument|missing argument','scope':'cannot find|has no member','extension':'extension'}
+                  print('INTEGRATED_COMPILER_LOCATION',m.group(1),m.group(2),m.group(3),','.join(k for k,v in flags.items() if re.search(v,msg,re.I)) or 'other')
           PY
               exit 1
           fi
