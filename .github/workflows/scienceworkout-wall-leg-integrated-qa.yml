@@ -1,0 +1,314 @@
+name: ScienceWorkout exact Wall and Leg SOMA integration (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-wall-leg-integrated-20261231
+    paths:
+      - .github/workflows/scienceworkout-wall-leg-integrated-qa.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: e90fcab4d2134773acae4923c08bcc48a07bf3d5
+  APP_BASE_SHA: 8a84c846fe782622752bfa3d32b60aa0240cc0d4
+  APP_TREE: 56ff16396e1c51ded89cb79d4fd99baae37f128e
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact Wall and Leg scope and unchanged native source
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 25
+          git diff --name-only HEAD^ HEAD | python3 -c 'import sys; expected=["old/public/angles/front/wall.webp","old/public/angles/rear/wall.webp","old/public/angles/side/wall.webp","old/public/moves/wall-motion.webp","old/public/moves/wall.webp","old/unit-tests/art-wall-pushup.test.js","resources/angles/front/wall.webp","resources/angles/rear/wall.webp","resources/angles/side/wall.webp","resources/moves/wall-motion.webp","resources/moves/wall.webp","old/art/athlete.js","old/public/angles/front/leg.webp","old/public/angles/rear/leg.webp","old/public/angles/side/leg.webp","old/public/moves/leg-motion.webp","old/public/moves/leg.webp","old/unit-tests/art-leg-press.test.js","resources/angles/front/leg.webp","resources/angles/rear/leg.webp","resources/angles/side/leg.webp","resources/moves/leg-motion.webp","resources/moves/leg.webp","old/art/studio.js","old/docs/QA_ANIMATION_AUDIT.md"]; sys.exit(0 if sorted(sys.stdin.read().splitlines())==sorted(expected) else 1)'
+          git diff --quiet HEAD^ HEAD -- kotlin swift migration
+          test "$(git rev-parse HEAD:resources)" = "fb0747a017fa9882841e032bf1a52c46b3086fca"
+          test "$(git rev-parse HEAD:old/art/athlete.json)" = "9dcec9fc68e24cc3a5544d01f144175b2c7823ce"
+          test "$(git rev-parse HEAD:old/art/render.js)" = "d8296e5401e83c8192e0b38455e12b0dda7caf52"
+          test "$(git rev-parse HEAD:old/art/athlete.js)" = "dd45fcb50cae3bcc16478af9eb592cc6b0e5c951"
+          test "$(git rev-parse HEAD:old/art/studio.js)" = "07191ba40b2e94c927c6dca6491645e176975003"
+          for id in chair wall leg; do for p in "moves/$id.webp" "moves/$id-motion.webp" "angles/front/$id.webp" "angles/side/$id.webp" "angles/rear/$id.webp"; do cmp -s old/public/"$p" resources/"$p"; done; done
+          node migration/export.mjs | cmp - resources/catalog.json
+          node migration/export-pose-profiles.mjs | cmp - resources/pose-profiles.json
+          node migration/export-pose-golden.mjs | cmp - migration/pose-golden-v1.json
+          test "$(sha256sum resources/pose_landmarker_lite.task | awk '{print $1}')" = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+          echo EXACT_TREE_SOURCE_AND_RESOURCE_PARITY
+          node -e "const g=require('./migration/pose-golden-v1.json'); if(g.routeCases.length!==283 || new Set(g.routeCases.map(c=>c.id+'/'+c.view)).size!==61) process.exit(1); console.log('AUTHORED_283_CASES_ALL_61_ROUTES')"
+      - name: Run independent authored fixture and registry checks
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          node --test migration/test-pose-profiles.mjs migration/test-pose-golden.mjs >"$RUNNER_TEMP/pose-parity-reference.log" 2>&1 || { echo "::error::Reference fixture/oracle check failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ pass 4" "$RUNNER_TEMP/pose-parity-reference.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-reference.log"
+          echo SYNTHETIC_GOLDEN_AND_REFERENCE_REGISTRY_PASSED
+      - name: Run archived 107 pose regressions
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test old/unit-tests/pose*.test.js >"$RUNNER_TEMP/pose-parity-old.log" 2>&1 || { echo "::error::Archived pose regression failed"; exit 1; }
+          grep -E '^ℹ (tests|pass|fail|skipped) ' "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ tests 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ pass 107" "$RUNNER_TEMP/pose-parity-old.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-old.log"
+          echo ARCHIVED_107_POSE_REGRESSIONS_PASSED
+          (cd old && node --test unit-tests/warmups.test.js) >"$RUNNER_TEMP/pose-parity-warmups.log" 2>&1 || { echo "::error::Existing warmup regression failed"; exit 1; }
+          grep -qx "ℹ pass 2" "$RUNNER_TEMP/pose-parity-warmups.log"
+          grep -qx "ℹ fail 0" "$RUNNER_TEMP/pose-parity-warmups.log"
+          echo EXISTING_WARMUP_REGRESSIONS_PASSED
+      - name: Remove private source and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-reference.log" "$RUNNER_TEMP/pose-parity-old.log" "$RUNNER_TEMP/pose-parity-warmups.log"
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Native debug compile and all JVM/Robolectric tests (aggregate only)
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest >"$RUNNER_TEMP/pose-parity-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, xml.etree.ElementTree as ET, re, os
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          allow={'WarmupTest','LaunchTest','TrainingTest','PoseTest','WarmupReadyUiTest','PoseProfilesTest','PoseGoldenTest','PoseInferenceRetryTest','ChairSideSelectionTest','WorkoutControlsTest'}
+          counts={}
+          for f in pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              a=ET.parse(f).getroot()
+              for k in totals: totals[k]+=int(a.attrib.get(k,0))
+              cls=a.attrib.get('name','').split('.')[-1]
+              if cls in allow:
+                  counts[cls]=int(a.attrib.get('tests',0))
+                  print('KNOWN_TEST_CLASS',cls,[(k,a.attrib.get(k,'0')) for k in totals])
+                  for t in a.findall('testcase'):
+                      if t.find('failure') is not None or t.find('error') is not None:
+                          method=t.attrib.get('name','')
+                          if re.fullmatch(r'[A-Za-z0-9_]{1,120}',method): print('KNOWN_TEST_FAILURE',cls,method)
+          print('KOTLIN_NATIVE_TEST_AGGREGATE',totals,'gradle_exit',sys.argv[1])
+          data=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-parity-kotlin.log').read_text(errors='replace')
+          if int(sys.argv[1]):
+              patterns={'compile':'compilation error|compileDebugKotlin.*FAILED|unresolved reference','dependency':'could not resolve|could not download','network':'timed out|connection reset','sdk':'SDK location not found|license.*not accepted','test':'there were failing tests','resource':'no space left|daemon.*disappeared'}
+              print('NATIVE_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in patterns.items() if re.search(v,data,re.I)) or 'unclassified')
+              for line in data.splitlines():
+                  if not line.startswith('e: '):continue
+                  m=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseLowerReference|PoseCoreReference|PoseUpperReference|PoseReferenceSession|PoseProfilesTest|PoseGoldenTest|MainActivity|WorkoutControlsTest|LaunchTest)\.kt:(\d+):(\d+)',line)
+                  if m:print('KOTLIN_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+              sys.exit(1)
+          if totals['tests']!=40 or totals['failures'] or totals['errors'] or totals['skipped'] or counts.get('PoseProfilesTest')!=2 or counts.get('PoseGoldenTest')!=4 or counts.get('PoseInferenceRetryTest')!=5 or counts.get('ChairSideSelectionTest')!=6 or counts.get('WorkoutControlsTest')!=3:sys.exit(1)
+          PY
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PY'
+          import json, pathlib, zipfile
+          root=pathlib.Path('../resources')
+          with zipfile.ZipFile('app/build/outputs/apk/debug/app-debug.apk') as z:
+              for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+                  assert z.read('assets/'+p)==(root/p).read_bytes()
+              assert 'assets/pose-golden-v1.json' not in z.namelist()
+              assets=[f for f in root.rglob('*') if f.is_file()]
+              assert len(assets)==366
+              for f in assets: assert z.read('assets/'+f.relative_to(root).as_posix())==f.read_bytes()
+              print('ANDROID_CURRENT_PACKAGED_RESOURCES',len(assets))
+          print('ANDROID_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          echo KOTLIN_NATIVE_DEBUG_AND_ALL_TESTS_PASSED
+      - name: Remove private source, APK, screenshots and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-kotlin.log"
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+      - name: Run Foundation baseline and shared native pose fixture parity
+        run: |
+          set -euo pipefail
+          cd private-app
+          ulimit -c 0
+          ./swift/check.sh >"$RUNNER_TEMP/pose-parity-swift-baseline.log" 2>&1 || { echo SWIFT_FOUNDATION_BASELINE_FAILED; exit 1; }
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/pose-parity-swift-golden.log" 2>&1 || { echo SWIFT_GOLDEN_FOUNDATION_FAILED; exit 1; }
+          grep -qx "SWIFT_CAMERA_RETRY_FIVE_CASES_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "SWIFT_CHAIR_SIDE_SIX_CASES_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "SWIFT_LIVE_CONTROLS_STATE_AND_WAKE_PASSED" "$RUNNER_TEMP/pose-parity-swift-baseline.log"
+          grep -qx "PURE_REFERENCE_SESSION_VIEW_AND_SIDE_SWITCH_PASSED" "$RUNNER_TEMP/pose-parity-swift-golden.log"
+          echo PURE_REFERENCE_SESSION_VIEW_AND_SIDE_SWITCH_PASSED
+          echo SWIFT_LIVE_CONTROLS_STATE_AND_WAKE_PASSED
+          echo SWIFT_FOUNDATION_BASELINE_CAMERA_RETRY_FIVE_CHAIR_SIX_AND_SHARED_GOLDEN_PASSED
+      - name: Prepare XcodeGen and CocoaPods
+        run: |
+          set -euo pipefail
+          brew install xcodegen >"$RUNNER_TEMP/pose-parity-swift-brew.log" 2>&1 || { echo XCODEGEN_INSTALL_FAILED; exit 1; }
+          cd private-app/swift
+          xcodegen generate >"$RUNNER_TEMP/pose-parity-swift-gen.log" 2>&1 || { echo XCODEGEN_FAILED; exit 1; }
+          pod install --repo-update >"$RUNNER_TEMP/pose-parity-swift-pods.log" 2>&1 || { echo COCOAPODS_FAILED; exit 1; }
+      - name: Compile unsigned iOS target with packaged reference asset
+        run: |
+          set -euo pipefail
+          cd private-app/swift
+          xcodebuild -workspace RepLab.xcworkspace -scheme RepLab -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/replab-pose-parity-derived" CODE_SIGNING_ALLOWED=NO build >"$RUNNER_TEMP/pose-parity-swift-build.log" 2>&1 || { echo SWIFT_UI_BUILD_FAILED; exit 1; }
+          python3 - <<'PY'
+          import json, pathlib, os
+          root=pathlib.Path('../resources')
+          packaged=pathlib.Path(os.environ['RUNNER_TEMP'])/'replab-pose-parity-derived/Build/Products/Debug-iphoneos/RepLab.app/resources'
+          for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+              assert (packaged/p).read_bytes()==(root/p).read_bytes()
+          assert not (packaged/'pose-golden-v1.json').exists()
+          assets=[f for f in root.rglob('*') if f.is_file()]
+          assert len(assets)==366
+          for f in assets: assert (packaged/f.relative_to(root)).read_bytes()==f.read_bytes()
+          print('IOS_CURRENT_PACKAGED_RESOURCES',len(assets))
+          print('IOS_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          echo UNSIGNED_IOS_BUILD_PASSED
+      - name: Emit only allowlisted diagnostic categories
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, os, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('baseline','golden','build','pods','gen','brew'):
+              f=root/('pose-parity-swift-'+name+'.log')
+              if not f.exists(): continue
+              data=f.read_text(errors='replace')
+              flags={'compiler':'error:','precondition':'Precondition failed|Assertion failed','scope':'cannot find.*in scope','member':'has no member','type':'cannot convert|cannot assign|does not conform|cannot infer','argument':'incorrect argument label|extra argument|missing argument','visibility':'inaccessible due','dependency':'could not resolve|unable to find a specification|could not find compatible versions','network':'timeout|timed out|connection reset','linker':'undefined symbols|linker command failed|framework not found'}
+              print('SWIFT_QA_'+name+':'+(','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified'))
+              for line in data.splitlines():
+                  if 'error:' not in line.lower(): continue
+                  loc=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseLowerReference|PoseCoreReference|PoseUpperReference|PoseReferenceSession|RepLabApp|Session|Camera|main)\.swift:(\d+):(\d+):',line)
+                  if loc:
+                      msg=line.split('error:',1)[-1]
+                      print('SWIFT_LOCATION',loc.group(1),loc.group(2),loc.group(3),','.join(k for k,v in flags.items() if re.search(v,msg,re.I)) or 'other')
+          PY
+      - name: Remove private source, derived data and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/replab-pose-parity-derived" "$RUNNER_TEMP"/pose-parity-swift-*.log
+
+  art:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install archived test dependencies
+        working-directory: private-app/old
+        run: |
+          npm ci >"$RUNNER_TEMP/wall-leg-install.log" 2>&1 || { echo ARCHIVED_DEPENDENCIES_FAILED; exit 1; }
+          npx playwright install --with-deps chromium >"$RUNNER_TEMP/wall-leg-browser-install.log" 2>&1 || { echo ARCHIVED_BROWSER_INSTALL_FAILED; exit 1; }
+          echo "CHROMIUM=$(node -p "require('@playwright/test').chromium.executablePath()")" >> "$GITHUB_ENV"
+      - name: Exact inherited art suite differential, candidate renderer and browser
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          git show HEAD^:old/art/athlete.js > old/art/athlete.js
+          git show HEAD^:old/art/studio.js > old/art/studio.js
+          git show HEAD^:old/unit-tests/art-leg-press.test.js > old/unit-tests/art-leg-press.test.js
+          cd old
+          baseline=0
+          node --test --test-concurrency=1 $(find unit-tests -name 'art-*.test.js' ! -name 'art-wall-pushup.test.js' | sort) >"$RUNNER_TEMP/wall-leg-art-base.log" 2>&1 || baseline=$?
+          test "$baseline" = 1
+          cd ..
+          git restore --source=HEAD -- old/art/athlete.js old/art/studio.js old/unit-tests/art-leg-press.test.js
+          cd old
+          candidate=0
+          node --test --test-concurrency=1 unit-tests/art-*.test.js >"$RUNNER_TEMP/wall-leg-art-candidate.log" 2>&1 || candidate=$?
+          test "$candidate" = 1
+          python3 - <<'PY'
+          import os, pathlib, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          a=(root/'wall-leg-art-base.log').read_text(); b=(root/'wall-leg-art-candidate.log').read_text()
+          def summary(s,k): return int(re.search(r'^ℹ '+k+r' (\d+)$',s,re.M).group(1))
+          def failures(s):
+              lines=s.splitlines()
+              return {line:lines[i+2] for i,line in enumerate(lines) if line.startswith('test at ')}
+          assert [summary(a,k) for k in ('tests','pass','fail')]==[31,18,13]
+          assert [summary(b,k) for k in ('tests','pass','fail')]==[32,20,12]
+          fa=failures(a); fb=failures(b)
+          removed=[k for k in fa if k not in fb]
+          assert removed==['test at unit-tests/art-leg-press.test.js:7:1']
+          assert {k:v for k,v in fa.items() if k not in removed}==fb and len(fb)==12
+          assert re.search(r'^✔ chair squat toes track outward knees',b,re.M)
+          assert re.search(r'^✔ wall push-up keeps true arm lengths',b,re.M)
+          assert re.search(r'^✔ machine leg press travels to a soft extension',b,re.M)
+          print('WALL_LEG_ART_DIFFERENTIAL_BASELINE_18_OF_31_CANDIDATE_20_OF_32_LEG_FIXED_OTHER_12_SAME')
+          PY
+          node art/render.js --validate >"$RUNNER_TEMP/wall-leg-render-validate.log" 2>&1 || { echo CURRENT_RIG_MOTION_VALIDATION_FAILED; exit 1; }
+          echo CURRENT_RIG_ALL_MOTIONS_VALIDATED
+          npm run build >"$RUNNER_TEMP/wall-leg-web-build.log" 2>&1 || { echo ARCHIVED_WEB_BUILD_FAILED; exit 1; }
+          npm test >"$RUNNER_TEMP/wall-leg-browser-suite.log" 2>&1 || { echo ARCHIVED_BROWSER_FAILED; exit 1; }
+          grep -E '^  60 passed' "$RUNNER_TEMP/wall-leg-browser-suite.log"
+          echo ARCHIVED_WEB_BUILD_AND_60_BROWSER_CHECKS_PASSED
+      - name: Remove private app and raw diagnostics
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP"/wall-leg-*.log
