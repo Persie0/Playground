@@ -1,0 +1,67 @@
+name: ScienceWorkout inactive iOS weighted reference guard Foundation green (no upload)
+on:
+  push:
+    branches:
+      - ci/scienceworkout-ios-weighted-load-inactive-green-20261231
+    paths:
+      - .github/workflows/scienceworkout-ios-weighted-load-inactive-green.yml
+permissions:
+  contents: read
+env:
+  APP_SHA: a98aeb802face31ae1f128316346840b9f3bc89a
+  APP_BASE_SHA: 6803bbaf9721344b9ebb73fd980598e1c9f54d8e
+jobs:
+  foundation:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 8
+      - name: Verify exact candidate with unchanged current policy and CameraFeed bytes
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          git merge-base --is-ancestor "$APP_BASE_SHA" HEAD
+          diff -u <(printf '%s\n' swift/RepLab/Camera.swift swift/RepLab/RepLabApp.swift swift/RepLab/Session.swift swift/Tests/main.swift) <(git diff --name-only "$APP_BASE_SHA" HEAD)
+          test "$(git rev-parse HEAD:resources)" = "5774f8e4e8b2883b99e6b087583371f495bd98ac"
+          test "$(git hash-object swift/RepLab/PoseCameraPolicy.swift)" = "aaf87d85e0d4e93d5cea5e979ff9517ac915ecba"
+          grep -Fq 'reviewedNewCameraRoutes:Set<PoseRouteKey> = [PoseRouteKey(id:"bridge",view:"side")]' swift/RepLab/PoseCameraPolicy.swift
+          python3 - <<'PY'
+          import os,pathlib,subprocess
+          p='swift/RepLab/Camera.swift';old=subprocess.check_output(['git','show',os.environ['APP_BASE_SHA']+':'+p]).decode();now=pathlib.Path(p).read_text()
+          m='\nfinal class PoseMonitor:'
+          assert old.split('\nstruct CameraSet:')[0]==now.split('\nstruct CameraSet:')[0]
+          print('EXACT_CAMERA_FEED_AND_SHARED_MONITOR_UNCHANGED')
+          PY
+      - name: Run existing and exact reviewed weighted Foundation tests
+        working-directory: private-app
+        run: |
+          set -euo pipefail
+          status=0
+          script -q /dev/null ./swift/check.sh >"$RUNNER_TEMP/weighted-green.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import os,pathlib,re,sys
+          s=pathlib.Path(os.environ['RUNNER_TEMP']+'/weighted-green.log').read_text(errors='replace')
+          for l in s.splitlines():
+              m=re.search(r'(SWIFT_[A-Z0-9_]+(?: \d+)?)',l)
+              if m and (m.group(1).endswith('PASSED') or 'VIOLATIONS' in m.group(1)):print(m.group(1))
+              n=re.search(r'(main|Session|Camera|RepLabApp)\.swift:(\d+):.*(?:Precondition failed|Fatal error|error:)',l)
+              if n:print('WEIGHTED_GREEN_SAFE_SOURCE_LOCATION',n.group(1),n.group(2),'precondition' if 'Precondition' in l else 'fatal_or_compile')
+          for marker in ('SWIFT_WEIGHTED_REFERENCE_RECORD_INVALID_OR_MISSING_VIOLATIONS 0','SWIFT_WEIGHTED_REFERENCE_RECORD_VALID_VIOLATIONS 0','SWIFT_REVIEWED_WEIGHTED_REFERENCE_RECORD_LOAD_GATE_PASSED','SWIFT_REVIEWED_WEIGHTED_LOAD_ACTIVE_UNIT_PREFILL_EDIT_STALE_CONTROLS_PASSED','SWIFT_PRODUCTION_BRIDGE_SIDE_ACTUAL_AUTHORED_THREE_DRAINED_AND_LOGGED_ONCE','SWIFT_REVIEWED_LAYOUT_ACTUAL_ACCEPTED_ONE_PARTIAL_DISCARDED_AND_FINISH_ONCE_PASSED','SWIFT_ALL_15_WARMUPS_REACHABLE_75_EXACT_WEBP_PAIRS_AND_24_FRAME_MATH_PASSED','SWIFT_REVIEWED_CAMERA_RECORD_PERMIT_CONTRACT_PASSED'):
+              assert marker in s,marker
+          assert int(sys.argv[1])==0
+          print('INACTIVE_WEIGHTED_FOUNDATION_GREEN_PRODUCTION_POLICY_UNCHANGED')
+          PY
+          sh swift/check-pose-parity.sh >"$RUNNER_TEMP/weighted-parity.log" 2>&1 || { echo SWIFT_POSE_PARITY_FAILED; exit 1; }
+          grep -qx SWIFT_PRODUCTION_CAMERA_POLICY_OLD_EIGHT_PLUS_BRIDGE_SIDE_ONLY_PASSED "$RUNNER_TEMP/weighted-parity.log"
+          grep -qx SWIFT_REVIEWED_LAYOUT_MOUNT_ORDER_REPEATED_DRAIN_ZERO_OFFSET_STALE_CANCEL_PASSED "$RUNNER_TEMP/weighted-parity.log"
+      - name: Clean local-only
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/weighted-green.log" "$RUNNER_TEMP/weighted-parity.log"
