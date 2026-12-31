@@ -1,0 +1,88 @@
+name: Reclaim PR55 private-source verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/reclaim-pr55-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: reclaim-pr55-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/datarecoveryapp
+          ref: 67b995d8e80df04950512b14eeebe8f9d97c1eb4
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity
+        working-directory: source
+        run: test "$(git rev-parse HEAD)" = 67b995d8e80df04950512b14eeebe8f9d97c1eb4
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Bootstrap Android SDK 36 when runner lacks sdkmanager
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}}"
+          if ! test -d "$SDK" || ! test -w "$SDK"; then SDK="$RUNNER_TEMP/android-sdk"; fi
+          mkdir -p "$SDK"
+          if ! test -x "$SDK/cmdline-tools/latest/bin/sdkmanager"; then
+            curl -fsSL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/android-tools.zip"
+            unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+            mkdir -p "$SDK/cmdline-tools/latest"
+            cp -a "$RUNNER_TEMP/android-tools/cmdline-tools/." "$SDK/cmdline-tools/latest/"
+          fi
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
+      - name: Verify native unit tests, APK and lint separately
+        working-directory: source
+        shell: bash
+        run: |
+          set +e
+          COMMON=(--no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx2500m -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8')
+          ./gradlew "${COMMON[@]}" :app:testDebugUnitTest > "$RUNNER_TEMP/reclaim-pr55-tests.log" 2>&1
+          trc=$?
+          ./gradlew "${COMMON[@]}" :app:assembleDebug > "$RUNNER_TEMP/reclaim-pr55-apk.log" 2>&1
+          arc=$?
+          ./gradlew "${COMMON[@]}" :app:lintDebug > "$RUNNER_TEMP/reclaim-pr55-lint.log" 2>&1
+          lrc=$?
+          set -e
+          python3 - <<'PY'
+          import glob, hashlib, pathlib, xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot().attrib for p in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          totals = {k:sum(int(a.get(k,0)) for a in suites) for k in ('tests','failures','errors','skipped')}
+          print('Unit suite counts:', totals)
+          report=pathlib.Path('app/build/reports/lint-results-debug.xml')
+          if report.is_file():
+              from collections import Counter
+              issues=ET.parse(report).getroot().findall('issue')
+              print('Lint counts:', dict(Counter(x.get('severity') for x in issues)))
+              print('Lint error IDs:', sorted(set(x.get('id') for x in issues if x.get('severity') in ('Error','Fatal'))))
+          else:
+              print('Lint report unavailable')
+          apk=pathlib.Path('app/build/outputs/apk/debug/app-debug.apk')
+          if apk.is_file():
+              print('APK SHA-256:',hashlib.sha256(apk.read_bytes()).hexdigest())
+          assert totals['tests'] >= 542 and totals['failures'] == totals['errors'] == totals['skipped'] == 0, 'Expected full new Android unit suite'
+          PY
+          for log in "$RUNNER_TEMP"/reclaim-pr55-*.log; do
+            grep -E '^> Task :[A-Za-z0-9_:]+ FAILED$|^Execution failed for task .:[A-Za-z0-9_:]+.|^> (Could not resolve all|Could not download|SDK location not found|Android SDK is missing|Failed to find Build Tools|Failed to install)' "$log" | sed -E 's#(/home/runner/[^ ]+|/github/workspace/[^ ]+)#[path]#g' | head -10 || true
+          done
+          echo "Gradle exit codes: tests=$trc apk=$arc lint=$lrc"
+          test "$trc" = 0 && test "$arc" = 0 && test "$lrc" = 0
