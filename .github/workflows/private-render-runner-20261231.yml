@@ -19,11 +19,6 @@ jobs:
             commit: b3f89fdc574ad41bcb8d8a1bb4c0a6a4bc37643f
             recipe: .github/workflows/qa-warmup-soma-resume.yml
             steps: 2,3,4
-          - id: motion
-            branch: qa/soma-animation-baseline-20261231
-            commit: 53b59e8da4cf5a68458b5c5ea51debd5411eb01d
-            recipe: .github/workflows/soma-animation-baseline-qa.yml
-            steps: 1,3,4,5,6
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -62,17 +57,22 @@ jobs:
           steps=config['jobs']['render']['steps']
           indices=list(map(int,os.environ['STEP_INDICES'].split(',')))
           env={k:v for k,v in os.environ.items() if k != 'REPO_TOKEN'}
+          env.update(GITHUB_REF='refs/heads/'+env['TARGET_BRANCH'], GITHUB_REF_NAME=env['TARGET_BRANCH'],GITHUB_SHA=env['EXACT_SHA'])
           for idx in indices:
               command=steps[idx]['run']
               # The final step may stage and commit only its reviewed files;
               # the actual push is solely in the guarded outer shell.
               command='\n'.join(line for line in command.splitlines() if not line.lstrip().startswith('git push '))
-              subprocess.run(['bash','-e','-o','pipefail','-c',command],check=True,env=env)
+              result=subprocess.run(['bash','-e','-o','pipefail','-c',command],env=env)
+              if result.returncode:
+                  Path('/tmp/private-render-failure-phase').write_text(str(idx))
+                  raise SystemExit(1)
               if 'GITHUB_ENV' in env and Path(env['GITHUB_ENV']).exists():
                   for line in Path(env['GITHUB_ENV']).read_text().splitlines():
                       if line.startswith('CHROMIUM='): env['CHROMIUM']=line.split('=',1)[1]
           PY
           then
+            if test -f /tmp/private-render-failure-phase; then printf 'Private phase failed: %s\n' "$(cat /tmp/private-render-failure-phase)"; fi
             echo 'Private computation did not reach a verified branch-only commit; no push made.'
             exit 1
           fi
