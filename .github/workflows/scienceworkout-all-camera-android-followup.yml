@@ -1,0 +1,126 @@
+name: ScienceWorkout all-camera Android test entitlement followup (no upload)
+on:
+  push:
+    branches: [ci/scienceworkout-all-camera-android-followup-20270101]
+    paths: [.github/workflows/scienceworkout-all-camera-android-followup.yml]
+permissions:
+  contents: read
+env:
+  APP_SHA: 1fdd473ea66adb913605c05a02252543642701c7
+  APP_BASE_SHA: c1695185cf69c96613c8450000b0b2b6765134e2
+  APP_TREE: 7e647329c4189020a1465bc7ec9a5396ac3dbd21
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: ${{ env.APP_SHA }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+          fetch-depth: 2
+      - name: Verify tree
+        run: |
+          set -euo pipefail
+          test "$(git -C private-app rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C private-app rev-parse HEAD^)" = "$APP_BASE_SHA"
+          test "$(git -C private-app rev-parse HEAD^{tree})" = "$APP_TREE"
+          git -C private-app diff --quiet HEAD^ HEAD -- swift resources migration kotlin/app/src/main old
+          echo EXACT_PRODUCTION_AND_SHARED_RESOURCES_UNCHANGED
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      - name: Prefetch exact public Robolectric runtime SDK and verify Maven checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=15-robolectric-13954326-i7
+          path="org/robolectric/android-all-instrumented/$v"
+          name="android-all-instrumented-$v"
+          host=https://maven-central.storage-download.googleapis.com/maven2
+          dst="$HOME/.m2/repository/$path"
+          mkdir -p "$dst"
+          for ext in jar pom; do
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 120 "$host/$path/$name.$ext" -o "$dst/$name.$ext.tmp"
+            curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 30 "$host/$path/$name.$ext.sha1" -o "$dst/$name.$ext.sha1.tmp"
+            expected="$(tr -d '[:space:]' < "$dst/$name.$ext.sha1.tmp")"
+            [[ "$expected" =~ ^[0-9A-Fa-f]{40}$ ]]
+            test "$(sha1sum "$dst/$name.$ext.tmp" | awk '{print $1}')" = "${expected,,}"
+            if [ "$ext" = jar ]; then
+              test "${expected,,}" = d684f4e55d30465793a4a9e783f50266097b84df
+              test "$(stat -c %s "$dst/$name.$ext.tmp")" = 200643142
+            fi
+            mv "$dst/$name.$ext.tmp" "$dst/$name.$ext"
+            mv "$dst/$name.$ext.sha1.tmp" "$dst/$name.$ext.sha1"
+          done
+          echo EXACT_PUBLIC_ROBOLECTRIC_ANDROID_15_RUNTIME_SDK_PREFETCH_VERIFIED
+          echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.repo.url=$host" >> "$GITHUB_ENV"
+      - name: Native debug compile and all JVM/Robolectric tests (aggregate only)
+        working-directory: private-app/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest >"$RUNNER_TEMP/pose-parity-kotlin.log" 2>&1 || status=$?
+          python3 - "$status" <<'PY'
+          import sys, pathlib, xml.etree.ElementTree as ET, re, os
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          allow={'WarmupTest','LaunchTest','TrainingTest','PoseTest','WarmupReadyUiTest','PoseProfilesTest','PoseGoldenTest','PoseInferenceRetryTest','ChairSideSelectionTest','PoseCameraPolicyTest','PoseCameraPolicyUiTest','WorkoutControlsTest','BridgeCameraUiTest','ChairGapObservationTest','ReferenceFinishSnapshotUiTest','PoseAllCameraTest','ReferenceRotationSnapshotUiTest','LegacyRotationSnapshotUiTest','PoseClosedSnapshotUiTest','ReviewedWeightedCameraUiTest','ReviewedWeightedCameraPrefillUiTest','MonetizationBootstrapUiTest','InterstitialEligibilityTest','CameraLandscapeAttachmentUiTest'}
+          counts={}
+          for f in pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              a=ET.parse(f).getroot()
+              for k in totals: totals[k]+=int(a.attrib.get(k,0))
+              cls=a.attrib.get('name','').split('.')[-1]
+              if cls in allow:
+                  counts[cls]=int(a.attrib.get('tests',0))
+                  print('KNOWN_TEST_CLASS',cls,[(k,a.attrib.get(k,'0')) for k in totals])
+                  for t in a.findall('testcase'):
+                      if t.find('failure') is not None or t.find('error') is not None:
+                          method=t.attrib.get('name','')
+                          if re.fullmatch(r'[A-Za-z0-9_]{1,120}',method): print('KNOWN_TEST_FAILURE',cls,method)
+                          if True:
+                              f=t.find('failure')
+                              if f is None: f=t.find('error')
+                              for line in (f.text or '').splitlines():
+                                  m=re.search(r'(?:LaunchTest|PoseAllCameraTest|PoseProfilesTest|PoseGoldenTest|PoseCameraPolicyTest|PoseCameraPolicyUiTest|BridgeCameraUiTest|ReferenceFinishSnapshotUiTest|ReferenceRotationSnapshotUiTest|LegacyRotationSnapshotUiTest|PoseClosedSnapshotUiTest|ReviewedWeightedCameraUiTest|ReviewedWeightedCameraPrefillUiTest)\.kt:(\d+)',line)
+                                  if m: print('ROTATION_FAILURE_SOURCE_LINE',m.group(1))
+          print('KOTLIN_NATIVE_TEST_AGGREGATE',totals,'gradle_exit',sys.argv[1])
+          data=pathlib.Path(os.environ['RUNNER_TEMP']+'/pose-parity-kotlin.log').read_text(errors='replace')
+          if int(sys.argv[1]):
+              patterns={'compile':'compilation error|compileDebugKotlin.*FAILED|unresolved reference','dependency':'could not resolve|could not download','network':'timed out|connection reset','sdk':'SDK location not found|license.*not accepted','test':'there were failing tests','resource':'no space left|daemon.*disappeared'}
+              print('NATIVE_BUILD_FAILURE_CATEGORIES',','.join(k for k,v in patterns.items() if re.search(v,data,re.I)) or 'unclassified')
+              for line in data.splitlines():
+                  if not line.startswith('e: '):continue
+                  m=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseLowerReference|PoseCoreReference|PoseUpperReference|PoseReferenceSession|PoseCameraPolicy|Camera|MainActivity|Pose|ChairGapObservationTest|PoseProfilesTest|PoseGoldenTest|PoseAllCameraTest|ReferenceRotationSnapshotUiTest|ReferenceFinishSnapshotUiTest)\.kt:(\d+):(\d+)',line)
+                  if m:print('KOTLIN_ERROR_LOCATION',m.group(1),m.group(2),m.group(3))
+              sys.exit(1)
+          if totals['tests']<55 or totals['failures'] or totals['errors'] or totals['skipped'] or counts.get('PoseAllCameraTest')!=3:sys.exit(1)
+          PY
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PY'
+          import json, pathlib, zipfile
+          root=pathlib.Path('../resources')
+          with zipfile.ZipFile('app/build/outputs/apk/debug/app-debug.apk') as z:
+              for p in ['catalog.json','pose-profiles.json','pose_landmarker_lite.task']:
+                  assert z.read('assets/'+p)==(root/p).read_bytes()
+              assert 'assets/pose-golden-v1.json' not in z.namelist()
+              assets=[f for f in root.rglob('*') if f.is_file()]
+              assert len(assets)>=401
+              for f in assets: assert z.read('assets/'+f.relative_to(root).as_posix())==f.read_bytes()
+              print('ANDROID_CURRENT_PACKAGED_RESOURCES',len(assets))
+          print('ANDROID_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
+          PY
+          echo KOTLIN_NATIVE_DEBUG_AND_ALL_TESTS_PASSED
+      - name: Remove private source, APK, screenshots and logs
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/pose-parity-kotlin.log"
