@@ -159,15 +159,46 @@ jobs:
           umask 077
           root="$RUNNER_TEMP/bible-verify"
           cd "$root/app"
-          flutter --no-version-check pub get --enforce-lockfile >"$root/logs/pub" 2>&1 || { echo 'Flutter locked dependency resolution failed'; exit 1; }
-          flutter --no-version-check analyze --no-pub lib test >"$root/logs/analyze" 2>&1 || { echo 'Flutter analysis failed'; exit 1; }
-          grep -q 'No issues found!' "$root/logs/analyze"
-          flutter --no-version-check test --no-pub --reporter expanded >"$root/logs/flutter" 2>&1 || { echo 'Flutter tests failed'; exit 1; }
-          grep -Eq "\+${EXPECTED_FLUTTER_TESTS}: All tests passed!" "$root/logs/flutter"
-          grep -q 'real published English timing and 7 recording samples verify exact bytes' "$root/logs/flutter"
-          if grep -Eq '[[:space:]]+[~][0-9]+:' "$root/logs/flutter"; then echo 'Flutter test skip detected'; exit 1; fi
-          flutter --no-version-check build bundle --debug --target-platform=linux-x64 --no-pub >"$root/logs/bundle" 2>&1 || { echo 'Linux bundle failed'; exit 1; }
-          python - <<'PY'
+          cat > "$root/safe-flutter-diagnostic.py" <<'PY'
+          import re,sys
+          from pathlib import Path
+          stage,log,reason=sys.argv[1:]
+          allowed={'pub','analyze','test','bundle','bundle-integrity'}
+          causes={'command-failed','missing-clean-analysis-summary','unexpected-test-count-or-summary','missing-real-recording-test','test-skip-detected','bundle-integrity-failed'}
+          if stage not in allowed or reason not in causes:
+              print('Flutter verification diagnostic refused')
+              sys.exit()
+          data=Path(log).read_text(errors='replace') if Path(log).exists() else ''
+          category='unclassified'
+          for label,pat in [('network/registry',r'(?i)socketexception|connection (?:reset|refused|closed|timed out)|could not resolve host|network is unreachable|TLS handshake|HTTP (?:429|5[0-9][0-9])|failed to download|pub\.dev.*(?:unavailable|timed out)|connection error'),('timeout',r'(?i)timeoutexception|timed out|timeout [0-9]+ms'),('dependency/lockfile',r'(?i)version solving failed|lockfile.*(?:changed|out of date|doesn.t match)|dependency resolution failed'),('assertion/test failure',r'(?i)assertionerror|testfailure|some tests failed|expected:|exception caught by flutter test'),('analysis/compiler error',r'(?i)error -|compilation failed|compile error|analysis found|issues? found'),('resource limit',r'(?i)no space left|out of memory|resource temporarily unavailable|terminated|killed'),('missing file/tool',r'(?i)no such file|not found|filesystemexception')]:
+              if re.search(pat,data): category=label;break
+          # Never echo exception content, actual/expected values, source text, paths, or raw logs.
+          progress=re.findall(r'^\s*[0-9]+:[0-9]+\s+\+(\d+)(?:\s+~(\d+))?(?:\s+-(\d+))?:',data,re.M)
+          counts=''
+          if progress:
+              passed,skipped,failed=progress[-1]
+              counts=f'; last progress passed={int(passed)}, skipped={int(skipped or 0)}, failed={int(failed or 0)}'
+          clean=bool(re.search(r'No issues found!',data))
+          allpassed=bool(re.search(r'All tests passed!',data))
+          sample=bool(re.search(r'real published English timing and 7 recording samples verify exact bytes',data))
+          loc=re.search(r'(?:test|lib)/[A-Za-z0-9_./-]+\.dart:(\d{1,5})(?::(\d{1,5}))?',data)
+          location=('; Dart line '+loc.group(1)+((', column '+loc.group(2)) if loc.group(2) else '')) if loc else ''
+          print(f'Flutter stage {stage}: {reason}; category {category}{counts}{location}; clean-analysis-summary={int(clean)}, all-tests-passed-summary={int(allpassed)}, real-recording-test-seen={int(sample)}')
+          PY
+          fail() { python "$root/safe-flutter-diagnostic.py" "$1" "$root/logs/$1" "$2"; exit 1; }
+          flutter --no-version-check pub get --enforce-lockfile >"$root/logs/pub" 2>&1 || fail pub command-failed
+          echo 'Flutter locked dependency resolution passed'
+          flutter --no-version-check analyze --no-pub lib test >"$root/logs/analyze" 2>&1 || fail analyze command-failed
+          grep -q 'No issues found!' "$root/logs/analyze" || fail analyze missing-clean-analysis-summary
+          echo 'Flutter analysis passed; no issues'
+          flutter --no-version-check test --no-pub --reporter expanded >"$root/logs/test" 2>&1 || fail test command-failed
+          grep -Eq "\+${EXPECTED_FLUTTER_TESTS}: All tests passed!" "$root/logs/test" || fail test unexpected-test-count-or-summary
+          grep -q 'real published English timing and 7 recording samples verify exact bytes' "$root/logs/test" || fail test missing-real-recording-test
+          if grep -Eq '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+\+[0-9]+[[:space:]]+~[1-9][0-9]*([[:space:]]|:)' "$root/logs/test" || grep -Eq '[[:space:]]+[~][0-9]+:' "$root/logs/test"; then fail test test-skip-detected; fi
+          echo "Flutter ${EXPECTED_FLUTTER_TESTS} tests passed without skips, actual recording test seen"
+          flutter --no-version-check build bundle --debug --target-platform=linux-x64 --no-pub >"$root/logs/bundle" 2>&1 || fail bundle command-failed
+          echo 'Flutter Linux debug bundle build passed'
+          python - <<'PY' > "$root/logs/bundle-integrity" 2>&1 || fail bundle-integrity bundle-integrity-failed
           from pathlib import Path
           import os
           src=Path('sealed');out=Path('build/flutter_assets/sealed')
@@ -181,7 +212,7 @@ jobs:
               assert p.read_bytes()==(Path('build/flutter_assets/artwork')/p.name).read_bytes()
           print('Verified exact Linux debug bundled seals and artwork, no raw source/content')
           PY
-          echo "Flutter analyze clean; ${EXPECTED_FLUTTER_TESTS} tests passed without skips"
+          grep -Fx 'Verified exact Linux debug bundled seals and artwork, no raw source/content' "$root/logs/bundle-integrity" || fail bundle-integrity bundle-integrity-failed
       - name: Install locked browser test tooling
         shell: bash
         run: |
