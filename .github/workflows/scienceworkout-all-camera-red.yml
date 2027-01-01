@@ -1,0 +1,39 @@
+name: ScienceWorkout all-camera activation red regression (no upload)
+on:
+  push:
+    branches: [ci/scienceworkout-all-camera-red-20270101]
+    paths: [.github/workflows/scienceworkout-all-camera-red.yml]
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/scienceworkout
+          ref: 46b2cdecb81f66f3b759e4e7faf8320ae24ffba3
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: private-app
+      - name: Confirm baseline fails new test
+        working-directory: private-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "46b2cdecb81f66f3b759e4e7faf8320ae24ffba3"
+          test "$(git rev-parse HEAD^{tree})" = "50c2a18b6ca7924882366e672ff2ba21a3efd87d"
+          tmp=$(mktemp -d)
+          swiftc swift/RepLab/Pose*.swift swift/Tests/PoseParity/main.swift -o "$tmp/check"
+          set +e
+          "$tmp/check" > "$tmp/red.log" 2>&1
+          rc=$?
+          set -e
+          test "$rc" -ne 0
+          grep -q 'Missing live view:' "$tmp/red.log"
+          echo EXPECTED_ALL_CAMERA_POLICY_RED
+          rm -rf "$tmp"
+      - name: Cleanup private checkout
+        if: always()
+        run: rm -rf private-app
