@@ -226,12 +226,34 @@ jobs:
           # Restore the same Noto font prerequisite explicitly; do not mock font results.
           sudo apt-get update >"$root/logs/font-install" 2>&1 || { echo 'Font package repository setup failed'; exit 1; }
           sudo apt-get install -y --no-install-recommends fonts-noto-core fontconfig >>"$root/logs/font-install" 2>&1 || { echo 'Noto platform font installation failed'; exit 1; }
-          fc-cache -f >"$root/logs/font-cache" 2>&1 || { echo 'Font cache setup failed'; exit 1; }
+          # Use byte-identical public Noto fonts from the exact Debian package
+          # verified against the successful recovered environment. Isolate
+          # fontconfig so runner-specific fallback fonts cannot change results.
+          mkdir -p "$root/fonts/cache"
+          curl -fsSL --retry 3 https://deb.debian.org/debian/pool/main/f/fonts-noto/fonts-noto-core_20201225-1_all.deb -o "$root/fonts/noto.deb" >"$root/logs/font-download" 2>&1 || { echo 'Pinned Noto archive download failed'; exit 1; }
+          printf '%s  %s\n' '58f4f0bb6720f919f92096b3508e1412a0f1544424ade6c5b5bf1eb694dd64ba' "$root/fonts/noto.deb" | sha256sum --check --status || { echo 'Pinned Noto archive SHA-256 mismatch'; exit 1; }
+          dpkg-deb -x "$root/fonts/noto.deb" "$root/fonts/extract" >"$root/logs/font-extract" 2>&1 || { echo 'Pinned Noto extraction failed'; exit 1; }
+          fontdir="$root/fonts/extract/usr/share/fonts/truetype/noto"
+          printf '%s  %s\n' '5433f4a642b4325aa169a55c4c6b8d1c4a45c4e08bcd9cbe72888229709a8f2d' "$fontdir/NotoSansMalayalam-Regular.ttf" '504d7407d86875acf7d04dfaa0fd7524d0b8797723bc4aa18022f29db25b0b6e' "$fontdir/NotoSansArabic-Regular.ttf" | sha256sum --check --status || { echo 'Pinned Malayalam/Arabic font SHA-256 mismatch'; exit 1; }
+          cat >"$root/fonts/fonts.conf" <<XML
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <dir>$fontdir</dir>
+            <cachedir>$root/fonts/cache</cachedir>
+            <alias><family>system-ui</family><prefer><family>Noto Sans</family></prefer></alias>
+            <alias><family>sans-serif</family><prefer><family>Noto Sans</family></prefer></alias>
+            <alias><family>serif</family><prefer><family>Noto Serif</family></prefer></alias>
+            <alias><family>monospace</family><prefer><family>Noto Sans Mono</family></prefer></alias>
+          </fontconfig>
+          XML
+          export FONTCONFIG_FILE="$root/fonts/fonts.conf"
+          fc-cache -f >"$root/logs/font-cache" 2>&1 || { echo 'Isolated font cache setup failed'; exit 1; }
           fc-list :lang=ml family >"$root/logs/fonts-ml"
           fc-list :lang=ar family >"$root/logs/fonts-ar"
-          grep -qi 'Malayalam' "$root/logs/fonts-ml"
-          grep -qi 'Arabic' "$root/logs/fonts-ar"
-          echo 'Verified actual Malayalam and Arabic platform font availability'
+          grep -qi 'Malayalam' "$root/logs/fonts-ml" || { echo 'Isolated Malayalam font missing'; exit 1; }
+          grep -qi 'Arabic' "$root/logs/fonts-ar" || { echo 'Isolated Arabic font missing'; exit 1; }
+          echo 'Verified byte-identical Noto archive and Malayalam/Arabic fonts in isolated fontconfig'
           # Use the exact same Chrome for Testing headless-shell build as the
           # verified local Malayalam CDP glyph reproduction, not full Chromium.
           mkdir -p "$root/browser"
@@ -243,24 +265,28 @@ jobs:
           test -x "$chrome"
           "$chrome" --version | grep -Fx 'Google Chrome for Testing 151.0.7922.34'
           export CHROMIUM="$chrome" NODE_PATH="$root/app/old/mobile/node_modules"
-          node - <<'JS' >"$root/logs/font-cdp-preflight" 2>&1 || { echo 'Actual pinned-browser CDP platform glyph preflight failed'; exit 1; }
+          node - <<'JS' >"$root/logs/font-cdp-preflight" 2>&1 || { grep -E '^CDP glyph preflight (Malayalam|Arabic): families=[0-9]+ matching-families=[0-9]+ matching-glyphs=[0-9]+ total-glyphs=[0-9]+$|^CDP preflight failed stage=(launch|page|content|layout|cdp|font-assert|close) category=(assertion|timeout|launch|type|unknown)$' "$root/logs/font-cdp-preflight" || true; echo 'Actual pinned-browser CDP platform glyph preflight failed'; exit 1; }
           const fs=require('node:fs'),{chromium}=require('playwright'),assert=require('node:assert/strict');
+          let stage='launch';
           (async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:['--no-sandbox']});try{
-          const page=await browser.newPage(),css=fs.readFileSync('../assets/style.css','utf8')+fs.readFileSync('../assets/reader.css','utf8');
-          for(const [lang,text,pattern,minGlyphs] of [['ml-IN','ആദിയിൽ ദൈവം ആകാശവും ഭൂമിയും സൃഷ്ടിച്ചു.',/Malayalam/i,1],['ar','في البدء خلق الله السماوات والأرض.',/Arabic/i,2]]){
-          await page.setContent('<html lang="en"><style>'+css+'</style><main class="scripture"><ol id="verses" lang="'+lang+'"><li><span>1</span> '+text+'</li></ol></main></html>');
-          await page.evaluate(()=>document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
-          const cdp=await page.context().newCDPSession(page);await cdp.send('DOM.enable');await cdp.send('CSS.enable');
+          stage='page';const page=await browser.newPage(),css=fs.readFileSync('../assets/style.css','utf8')+fs.readFileSync('../assets/reader.css','utf8');
+          for(const [lang,text,pattern,minGlyphs,label] of [['ml-IN','ആദിയിൽ ദൈവം ആകാശവും ഭൂമിയും സൃഷ്ടിച്ചു.',/Malayalam/i,1,'Malayalam'],['ar','في البدء خلق الله السماوات والأرض.',/Arabic/i,2,'Arabic']]){
+          stage='content';await page.setContent('<html lang="en"><style>'+css+'</style><main class="scripture"><ol id="verses" lang="'+lang+'"><li><span>1</span> '+text+'</li></ol></main></html>');
+          stage='layout';await page.evaluate(()=>document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
+          stage='cdp';const cdp=await page.context().newCDPSession(page);await cdp.send('DOM.enable');await cdp.send('CSS.enable');
           const doc=await cdp.send('DOM.getDocument'),node=await cdp.send('DOM.querySelector',{nodeId:doc.root.nodeId,selector:'#verses li:first-child'});
           const result=await cdp.send('CSS.getPlatformFontsForNode',{nodeId:node.nodeId});
-          assert(result.fonts.some(f=>f.glyphCount>=minGlyphs&&pattern.test(f.familyName)));await cdp.detach();
+          const matching=result.fonts.filter(f=>f.glyphCount>0&&pattern.test(f.familyName)),sum=arr=>arr.reduce((n,f)=>n+Math.max(0,Number(f.glyphCount)||0),0);
+          console.log('CDP glyph preflight '+label+': families='+result.fonts.length+' matching-families='+matching.length+' matching-glyphs='+sum(matching)+' total-glyphs='+sum(result.fonts));
+          stage='font-assert';assert(result.fonts.some(f=>f.glyphCount>=minGlyphs&&pattern.test(f.familyName)));await cdp.detach();
           }
-          console.log('Verified actual CDP Malayalam and Arabic glyph rendering in pinned headless shell');
-          }finally{await browser.close()}})().catch(()=>process.exit(1));
+          stage='close';console.log('Verified actual CDP Malayalam and Arabic glyph rendering in pinned headless shell');
+          }finally{await browser.close()}})().catch(e=>{const name=String(e?.name||''),message=String(e?.message||'');const category=/AssertionError/.test(name)?'assertion':/Timeout/.test(name)?'timeout':stage==='launch'?'launch':/TypeError/.test(name)?'type':'unknown';console.log('CDP preflight failed stage='+stage+' category='+category);process.exit(1)});
           JS
+          grep -E '^CDP glyph preflight (Malayalam|Arabic): families=[0-9]+ matching-families=[0-9]+ matching-glyphs=[0-9]+ total-glyphs=[0-9]+$' "$root/logs/font-cdp-preflight"
           grep -Fx 'Verified actual CDP Malayalam and Arabic glyph rendering in pinned headless shell' "$root/logs/font-cdp-preflight"
-          printf '%s\n' "CHROMIUM=$chrome" "NODE_PATH=$root/app/old/mobile/node_modules" >> "$GITHUB_ENV"
-          echo 'Locked npm, Playwright dependencies and exact verified Chrome for Testing headless shell installed'
+          printf '%s\n' "CHROMIUM=$chrome" "NODE_PATH=$root/app/old/mobile/node_modules" "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
+          echo 'Locked npm, Playwright dependencies, exact Chrome and byte-identical isolated Noto fonts installed'
       - name: Real generated animation and source and packaged reader regressions
         shell: bash
         run: |
