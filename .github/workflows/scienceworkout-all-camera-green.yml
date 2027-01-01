@@ -221,7 +221,7 @@ jobs:
           print('IOS_PACKAGED_REFERENCE_AND_PRIOR_ASSETS_EXACT')
           PY
           python3 check-package.py "$RUNNER_TEMP/replab-pose-parity-derived/Build/Products/Debug-iphoneos/RepLab.app" | tee "$RUNNER_TEMP/pose-parity-swift-package.log"
-          grep -Eq '^IOS_NONRESERVED_BUNDLE_AND_EXACT_PACKAGED_RESOURCE_FILES [0-9]+ "$RUNNER_TEMP/pose-parity-swift-package.log"
+          grep -Eq '^IOS_NONRESERVED_BUNDLE_AND_EXACT_PACKAGED_RESOURCE_FILES [0-9]+$' "$RUNNER_TEMP/pose-parity-swift-package.log"
           echo UNSIGNED_IOS_BUILD_PASSED
       - name: Emit only allowlisted diagnostic categories
         if: failure()
@@ -248,29 +248,3 @@ jobs:
       - name: Remove private source, derived data and raw diagnostics
         if: always()
         run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/replab-pose-parity-derived" "$RUNNER_TEMP"/pose-parity-swift-*.log
-
- "$RUNNER_TEMP/pose-parity-swift-package.log"
-          echo UNSIGNED_IOS_BUILD_PASSED
-      - name: Emit only allowlisted diagnostic categories
-        if: failure()
-        run: |
-          python3 - <<'PY'
-          import pathlib, os, re
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          for name in ('baseline','golden','build','pods','gen','brew'):
-              f=root/('pose-parity-swift-'+name+'.log')
-              if not f.exists(): continue
-              data=f.read_text(errors='replace')
-              flags={'compiler':'error:','precondition':'Precondition failed|Assertion failed','scope':'cannot find.*in scope','member':'has no member','type':'cannot convert|cannot assign|does not conform|cannot infer','argument':'incorrect argument label|extra argument|missing argument','visibility':'inaccessible due','dependency':'could not resolve|unable to find a specification|could not find compatible versions','network':'timeout|timed out|connection reset','linker':'undefined symbols|linker command failed|framework not found'}
-              print('SWIFT_QA_'+name+':'+(','.join(k for k,v in flags.items() if re.search(v,data,re.I)) or 'unclassified'))
-              for line in data.splitlines():
-                  if 'error:' not in line.lower(): continue
-                  loc=re.search(r'(PoseCycle|PoseGeometry|PoseProfiles|PosePrototype|PoseLegacyReference|PoseLowerReference|PoseCoreReference|PoseUpperReference|PoseReferenceSession|PoseCameraPolicy|Camera|MainActivity|Pose|Session|main)\.swift:(\d+):(\d+):',line)
-                  if loc:
-                      msg=line.split('error:',1)[-1]
-                      print('SWIFT_LOCATION',loc.group(1),loc.group(2),loc.group(3),','.join(k for k,v in flags.items() if re.search(v,msg,re.I)) or 'other')
-          PY
-      - name: Remove private source, derived data and raw diagnostics
-        if: always()
-        run: rm -rf "$GITHUB_WORKSPACE/private-app" "$RUNNER_TEMP/replab-pose-parity-derived" "$RUNNER_TEMP"/pose-parity-swift-*.log
-
