@@ -19,13 +19,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Persie0/datarecoveryapp
-          ref: 5f1d7914aa2e9256fe70d89f4ddf0b7a8f036999
+          ref: b285addd60bd7e27e03c56668fe5f2124839bf9d
           token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
           persist-credentials: false
           path: source
       - name: Verify source identity
         working-directory: source
-        run: test "$(git rev-parse HEAD)" = 5f1d7914aa2e9256fe70d89f4ddf0b7a8f036999
+        run: test "$(git rev-parse HEAD)" = b285addd60bd7e27e03c56668fe5f2124839bf9d
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
@@ -50,7 +50,7 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null
           set -o pipefail
           "$SDKMANAGER" --sdk_root="$SDK" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-      - name: Verify native unit tests, APK and lint separately
+      - name: Verify native unit tests, APK, release bundle and lint separately
         working-directory: source
         shell: bash
         run: |
@@ -60,7 +60,9 @@ jobs:
           trc=$?
           ./gradlew "${COMMON[@]}" :app:assembleDebug > "$RUNNER_TEMP/reclaim-pr62-apk.log" 2>&1
           arc=$?
-          ./gradlew "${COMMON[@]}" :app:lintDebug > "$RUNNER_TEMP/reclaim-pr62-lint.log" 2>&1
+          ./gradlew "${COMMON[@]}" :app:bundleRelease > "$RUNNER_TEMP/reclaim-pr62-bundle.log" 2>&1
+          brc=$?
+          ./gradlew "${COMMON[@]}" :app:lintRelease > "$RUNNER_TEMP/reclaim-pr62-lint.log" 2>&1
           lrc=$?
           set -e
           python3 - <<'PY'
@@ -68,7 +70,7 @@ jobs:
           suites = [ET.parse(p).getroot().attrib for p in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
           totals = {k:sum(int(a.get(k,0)) for a in suites) for k in ('tests','failures','errors','skipped')}
           print('Unit suite counts:', totals)
-          report=pathlib.Path('app/build/reports/lint-results-debug.xml')
+          report=pathlib.Path('app/build/reports/lint-results-release.xml')
           if report.is_file():
               from collections import Counter
               issues=ET.parse(report).getroot().findall('issue')
@@ -79,10 +81,14 @@ jobs:
           apk=pathlib.Path('app/build/outputs/apk/debug/app-debug.apk')
           if apk.is_file():
               print('APK SHA-256:',hashlib.sha256(apk.read_bytes()).hexdigest())
+          bundle=pathlib.Path('app/build/outputs/bundle/release/app-release.aab')
+          if bundle.is_file():
+              print('Release bundle SHA-256:',hashlib.sha256(bundle.read_bytes()).hexdigest())
+          assert bundle.is_file(), 'Expected release bundle'
           assert totals['tests'] >= 575 and totals['failures'] == totals['errors'] == totals['skipped'] == 0, 'Expected full new Android unit suite'
           PY
           for log in "$RUNNER_TEMP"/reclaim-pr62-*.log; do
             grep -E '^> Task :[A-Za-z0-9_:]+ FAILED$|^Execution failed for task .:[A-Za-z0-9_:]+.|^> (Could not resolve all|Could not download|SDK location not found|Android SDK is missing|Failed to find Build Tools|Failed to install)' "$log" | sed -E 's#(/home/runner/[^ ]+|/github/workspace/[^ ]+)#[path]#g' | head -10 || true
           done
-          echo "Gradle exit codes: tests=$trc apk=$arc lint=$lrc"
-          test "$trc" = 0 && test "$arc" = 0 && test "$lrc" = 0
+          echo "Gradle exit codes: tests=$trc apk=$arc bundle=$brc lint=$lrc"
+          test "$trc" = 0 && test "$arc" = 0 && test "$brc" = 0 && test "$lrc" = 0
