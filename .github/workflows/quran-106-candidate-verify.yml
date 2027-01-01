@@ -1,0 +1,178 @@
+name: Verified Quran 106 companion candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/quran-106-candidate-verify.yml'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      CANDIDATE_SHA: "dba47d8b8b9e780c777e3296dd1675e66656051d"
+      BASE_SHA: "0384ecb000c63ec7f447110ccfc8cf9331e77ecb"
+      CHAPTER: "106"
+    steps:
+      - name: Fetch and verify exact candidate tree
+        shell: bash
+        env:
+          REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$CHAPTER" =~ ^[0-9]{3}$ && -n "$REPO_TOKEN" ]]
+          src="$RUNNER_TEMP/quran-candidate"
+          mkdir -p "$src"
+          git -C "$src" init -q
+          auth="$(printf 'x-access-token:%s' "$REPO_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          if ! git -C "$src" -c "http.extraHeader=Authorization: Basic $auth" fetch -q --depth=2 --no-tags https://github.com/Persie0/quranstories.git "$CANDIDATE_SHA" "$BASE_SHA" >"$RUNNER_TEMP/quran-fetch.log" 2>&1; then
+            echo "Exact candidate fetch failed"; exit 1
+          fi
+          unset auth REPO_TOKEN
+          git -C "$src" checkout --quiet --detach "$CANDIDATE_SHA" >"$RUNNER_TEMP/quran-checkout.log" 2>&1
+          test "$(git -C "$src" rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git -C "$src" rev-list --parents -n1 HEAD)" = "$CANDIDATE_SHA $BASE_SHA"
+          expected="$(printf 'A\tchapters/surahs/%s.html\nA\tchapters/surahs/%s.js\nM\tREADME.md\nM\tcatalog.js\n' "$CHAPTER" "$CHAPTER" | LC_ALL=C sort)"
+          actual="$(git -C "$src" diff --name-status --no-renames "$BASE_SHA" "$CANDIDATE_SHA" | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+          test "$(git -C "$src" ls-tree HEAD "chapters/surahs/$CHAPTER.js" | cut -d' ' -f1)" = 100644
+          test "$(git -C "$src" ls-tree HEAD "chapters/surahs/$CHAPTER.html" | cut -d' ' -f1)" = 100644
+          test -z "$(git -C "$src" status --porcelain)"
+          echo "Exact candidate and direct parent verified; four expected paths only, no changed scripture or tests."
+      - name: Pinned Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.24.0'
+      - name: Install pinned dependencies and Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN REPO_TOKEN PRIVATE_REPO_TOKEN GH_RELEASE_TOKEN
+          cd "$RUNNER_TEMP/quran-candidate"
+          if ! npm --prefix mobile ci >"$RUNNER_TEMP/quran-npm.log" 2>&1; then echo "Pinned dependency install failed"; exit 1; fi
+          if ! (cd mobile && npx --no-install playwright install --with-deps chromium) >"$RUNNER_TEMP/quran-browser.log" 2>&1; then echo "Pinned Chromium install failed"; exit 1; fi
+          if ! sudo apt-get install -y fonts-noto-core fonts-noto-extra fonts-noto-cjk >"$RUNNER_TEMP/quran-fonts.log" 2>&1; then echo "Required fonts install failed"; exit 1; fi
+          echo "Pinned lockfile, Chromium and multilingual fonts installed."
+      - name: Verify and retrieve exact released sample fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN REPO_TOKEN PRIVATE_REPO_TOKEN GH_RELEASE_TOKEN
+          cd "$RUNNER_TEMP/quran-candidate"
+          mkdir -p "$RUNNER_TEMP/quran-fixtures"
+          export QURAN_AUDIO_FIXTURES="$RUNNER_TEMP/quran-fixtures"
+          if ! python3 - <<'PY' >"$RUNNER_TEMP/quran-fixtures.log" 2>&1
+          import gzip, hashlib, json, os, pathlib, subprocess
+          p=pathlib.Path('scripture/eng-clearquran-allah-20261009-audio-index.json.gz')
+          b=p.read_bytes()
+          def verify(raw,size,digest):
+              assert len(raw)==size and hashlib.sha256(raw).hexdigest()==digest
+          verify(b,13396,'111aab265a80d45e4a776fae4bfc5b27239c4bf80d32cf273c3e4b359e58d6e1')
+          raw=gzip.decompress(b)
+          verify(raw,63280,'23c95e86282e278f662eb0011a26fe58ef7e76e62c3bfc942495b9ac5f791229')
+          m=json.loads(raw)
+          assert len(m['surahs'])==114 and sum(s['ayahCount'] for s in m['surahs'])==6236
+          fixtures=[["001.mp3",88110,"9242281d886890e14bf2d35b22e6d33ca0039ae209a8ab09f2ff79e3fa286c81","https://github.com/Persie0/quran/releases/download/quran-eng-clearquran-allah-20261009-audio-v1/eng-clearquran-allah-20261009_001.mp3"],["001_segments.json",2038,"4dc868f3f4c6294642a2ba3c8a186cdd0af7f16f90f3945ac967fc35561c49dc","https://github.com/Persie0/quran/releases/download/quran-eng-clearquran-allah-20261009-audio-v1/eng-clearquran-allah-20261009_001_segments.json"],["021.mp3",2436623,"ab64d1de8fcf7df916ff7dd7c8408e989dbfaf59634313ad0caa539618e632ab","https://github.com/Persie0/quran/releases/download/quran-eng-clearquran-allah-20261009-audio-v1/eng-clearquran-allah-20261009_021.mp3"],["021_segments.json",27468,"71ae17e37ef4cc3192ad15fed5bf51754cad7f964d270d7e94dd808f9e29fc39","https://github.com/Persie0/quran/releases/download/quran-eng-clearquran-allah-20261009-audio-v1/eng-clearquran-allah-20261009_021_segments.json"],["114.mp3",74083,"d9d12f4c2cf7caea6d52efe02c7b446c2fff82a0580fdbe77fcf00c0852e95c1","https://github.com/Persie0/quran/releases/download/quran-eng-clearquran-allah-20261009-audio-v1/eng-clearquran-allah-20261009_114.mp3"],["114_segments.json",2038,"0db89376e856d42dad5c56a2f43d3f422b2015ca83795511b9df114436c5c882","https://github.com/Persie0/quran/releases/download/quran-eng-clearquran-allah-20261009-audio-v1/eng-clearquran-allah-20261009_114_segments.json"]]
+          assert len(fixtures)==6
+          dest=pathlib.Path(os.environ['QURAN_AUDIO_FIXTURES'])
+          for name,size,digest,url in fixtures:
+              n=int(name[:3]); kind='audio' if name.endswith('.mp3') else 'timing'
+              entry=m['surahs'][n-1]
+              assert entry['surah']==n
+              assert entry[kind]['url']==url and entry[kind]['bytes']==size and entry[kind]['sha256']==digest
+              f=dest/name
+              subprocess.run(['curl','--fail','--silent','--show-error','--location','--proto','=https','--proto-redir','=https','--connect-timeout','20','--max-time','90','--retry','2','--output',str(f),url],check=True)
+              verify(f.read_bytes(),size,digest)
+          PY
+          then echo "Pinned released fixture validation failed"; exit 1; fi
+          echo "Verified six exact released assets: three recordings and three timing files."
+      - name: Source and obfuscated package regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN REPO_TOKEN PRIVATE_REPO_TOKEN GH_RELEASE_TOKEN CHROMIUM QURAN_PACKAGE QURAN_NATIVE_PLATFORM
+          cd "$RUNNER_TEMP/quran-candidate"
+          export QURAN_AUDIO_FIXTURES="$RUNNER_TEMP/quran-fixtures"
+          export NODE_PATH="$PWD/mobile/node_modules"
+          run_checked() {
+            local label="$1" marker="$2"; shift 2
+            local log
+            log="$(mktemp "$RUNNER_TEMP/quran-test.XXXXXX")"
+            if ! "$@" >"$log" 2>&1; then echo "$label failed"; exit 1; fi
+            if ! grep -Fq "$marker" "$log"; then echo "$label did not prove required coverage"; exit 1; fi
+            echo "$label passed"
+          }
+          test -s "$QURAN_AUDIO_FIXTURES/001.mp3" && test -s "$QURAN_AUDIO_FIXTURES/021.mp3" && test -s "$QURAN_AUDIO_FIXTURES/114.mp3"
+          run_checked "Source reader: 20 editions, 2,280 surahs and 124,720 ayat" "Verified 20 editions, 2280 surahs, 124,720 unchanged ayah records" node tests/reader.test.cjs
+          run_checked "Source: three actual recorded samples" "Actual audio/timing samples 001/021/114" node tests/recording.test.cjs
+          run_checked "Source Android native bridge mock" "Native bridge mock: exact released bytes" node tests/native-recording.test.cjs
+          run_checked "Source iOS native bridge mock" "Native bridge mock: exact released bytes" env QURAN_NATIVE_PLATFORM=ios node tests/native-recording.test.cjs
+          n=$((10#$CHAPTER))
+          run_checked "Source smoke: all companions, 20 editions and parental controls" "$n animated companions, 20 verified editions" bash -c 'cd mobile && QURAN_SMOKE_ROOT=.. node smoke.mjs'
+          run_checked "Obfuscated package build and smoke" "$n animated companions, 20 verified editions" bash -c 'cd mobile && npm test'
+          export QURAN_PACKAGE="$PWD/mobile/www"
+          run_checked "Package reader: 20 editions, 2,280 surahs and 124,720 ayat" "Verified 20 editions, 2280 surahs, 124,720 unchanged ayah records" node tests/reader.test.cjs
+          run_checked "Package: three actual recorded samples" "Actual audio/timing samples 001/021/114" node tests/recording.test.cjs
+          run_checked "Package Android native bridge mock" "Native bridge mock: exact released bytes" node tests/native-recording.test.cjs
+          run_checked "Package iOS native bridge mock" "Native bridge mock: exact released bytes" env QURAN_NATIVE_PLATFORM=ios node tests/native-recording.test.cjs
+      - name: New companion actual rendering and accessibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN REPO_TOKEN PRIVATE_REPO_TOKEN GH_RELEASE_TOKEN CHROMIUM
+          cd "$RUNNER_TEMP/quran-candidate"
+          export NODE_PATH="$PWD/mobile/node_modules"
+          if ! node - <<'JS' >"$RUNNER_TEMP/quran-render.log" 2>&1
+          const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),zlib=require('node:zlib'),crypto=require('node:crypto'),{chromium}=require('playwright');
+          const source=process.cwd(),id=process.env.CHAPTER,n=Number(id),relative='chapters/surahs/'+id+'.html',ref='Qur’an '+n+':',ctx={window:{}};
+          const arabic=JSON.parse(zlib.gunzipSync(fs.readFileSync('scripture/ara-tanzil-uthmani-v1.json.gz')));
+          const ayat=JSON.parse(arabic['ara-tanzil-uthmani-v1_'+id+'.json']).ayahs;
+          assert.deepEqual(ayat.map(v=>v.ayah),Array.from({length:ayat.length},(_,i)=>i+1));
+          vm.runInNewContext(fs.readFileSync('chapters/surahs/'+id+'.js','utf8'),ctx);
+          vm.runInNewContext(fs.readFileSync('catalog.js','utf8'),ctx);
+          vm.runInNewContext(fs.readFileSync('family-catalog.js','utf8'),ctx);
+          const ch=ctx.window.LITTLE_QURAN_CHAPTER,rows=ctx.window.LITTLE_QURAN_CATALOG,row=rows.find(v=>v.id==='QUR-'+id);
+          assert.equal(rows.length,n);assert.equal(rows.filter(v=>v.id==='QUR-'+id).length,1);assert.equal(ch.surah,n);assert.equal(row.path,relative);
+          for(const k of ['id','surah','title','age','childFriendly'])assert.equal(ch[k],row[k]);
+          assert.equal(JSON.stringify(ch.warnings),JSON.stringify(row.warnings));assert.equal(ch.verses,ayat.length);assert.equal(ch.source,'https://quran.com/'+n);
+          assert.equal(ch.kind,'educational-summary');assert.equal(ctx.window.LITTLE_QURAN_FAMILY_CATALOG.filter(v=>v.originalId===ch.id).length,0);
+          assert(ch.scenes.length>=2);let prev=0;
+          for(const s of ch.scenes){assert(s.reference.startsWith(ref));const m=s.reference.slice(ref.length).match(/^(\d+)–(\d+)$/);assert(m);assert.equal(Number(m[1]),prev+1);assert(Number(m[2])>=Number(m[1]));prev=Number(m[2]);assert(s.caption&&s.visual&&s.duration>0&&typeof s.draw==='function')}
+          assert.equal(prev,ayat.length);
+          const age=parseInt(ch.age,10);assert(age>=4&&age<=18);if(!ch.childFriendly)assert(ch.warnings.length>0&&ch.caregiverNote);
+          (async()=>{const browser=await chromium.launch({args:['--no-sandbox']});
+          try{for(const root of [source,path.join(source,'mobile/www')]){
+            const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});page.setDefaultTimeout(60000);
+            const errors=[],external=[];page.on('pageerror',e=>errors.push(e.message));
+            await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin!=='https://localhost'){external.push(u.href);return r.abort()}const f=path.resolve(root,'.'+u.pathname);if(!f.startsWith(root+path.sep)||!fs.existsSync(f))return r.fulfill({status:404});return r.fulfill({path:f})});
+            const home='https://localhost/index.html',chapter='https://localhost/'+relative,card=page.locator('a.card[href="'+relative+'"]');
+            await page.goto(home);await page.locator('#onboarding').waitFor({state:'visible'});assert.equal(await card.count(),age<=8?1:0);
+            await page.evaluate(a=>QuranFamily.set('hide',a,''),age-1);await page.reload();await page.waitForFunction(p=>!document.querySelector('a.card[href="'+p+'"]'),relative);
+            await page.goto(chapter);await page.locator('#warning').waitFor({state:'visible'});assert.equal(await page.locator('#player').isVisible(),false);assert.equal(await page.locator('#transcript').count(),0);
+            await page.evaluate(a=>QuranFamily.set('pin',a,'1234'),age-1);await page.goto(home);await card.waitFor();assert.equal(await card.getAttribute('data-locked'),'true');await card.click();
+            await page.locator('.pin-form').waitFor({state:'visible'});await page.locator('.pin-form input').fill('4321');await page.locator('.pin-form button').click();await page.waitForFunction(()=>document.querySelector('.pin-form [role=status]').textContent.includes('Incorrect'));assert.equal(await page.locator('#transcript').count(),0);
+            await page.locator('.pin-form input').fill('1234');await page.locator('.pin-form button').click();await page.locator('#transcript').waitFor({state:'attached'});assert.equal(await page.locator('#transcript ol li').count(),ch.scenes.length);
+            assert.equal(await page.locator('#warning').isVisible(),!ch.childFriendly);if(ch.caregiverNote)assert.equal(await page.getByText('Caregiver note:',{exact:false}).count(),1);
+            assert.equal(await page.locator('#source').getAttribute('href'),ch.source);assert.equal(await page.locator('#scene-ref').textContent(),ch.scenes[0].reference);await page.locator('#next').click();assert.equal(await page.locator('#scene-ref').textContent(),ch.scenes[1].reference);await page.locator('#prev').click();
+            for(const [w,h] of [[390,844],[844,390]]){await page.setViewportSize({width:w,height:h});await page.locator('#art').scrollIntoViewIfNeeded();const box=await page.locator('#art').boundingBox();assert(box&&box.width>240&&box.x>=0&&box.x+box.width<=w+1);assert(Math.abs(box.width/box.height-16/9)<.02);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))}
+            await page.setViewportSize({width:390,height:844});
+            assert(await page.evaluate(()=>{const c=document.querySelector('#art'),seek=document.querySelector('#seek'),a=c.toDataURL();seek.value='7';seek.dispatchEvent(new Event('input',{bubbles:true}));return a===c.toDataURL()}));
+            await page.emulateMedia({reducedMotion:'no-preference'});
+            const frames=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=960;c.height=540;const ctx=c.getContext('2d');return window.LITTLE_QURAN_CHAPTER.scenes.map(s=>[2,16].map(t=>{ctx.clearRect(0,0,960,540);ctx.save();s.draw(ctx,t===2?.2:.7,t);ctx.restore();return c.toDataURL()}))});
+            const hash=s=>crypto.createHash('sha256').update(s).digest('hex');assert.equal(new Set(frames.map(([a])=>hash(a))).size,ch.scenes.length);for(const [a,b] of frames)assert.notEqual(hash(a),hash(b));
+            await page.locator('#play').click();await page.waitForFunction(()=>document.querySelector('#play').textContent==='Pause');await page.locator('#play').click();await page.goto(chapter);await page.locator('.pin-form').waitFor({state:'visible'});assert.equal(await page.locator('#transcript').count(),0);
+            await page.evaluate(()=>QuranFamily.set('all',8,''));await page.goto(home);await card.click();await page.locator('#transcript').waitFor({state:'attached'});await page.locator('#scene-buttons button').last().click();assert.equal(await page.locator('#scene-ref').textContent(),ch.scenes.at(-1).reference);
+            assert.deepEqual(external,[]);assert.deepEqual(errors,[]);await page.close();
+          }}finally{await browser.close()}})().then(()=>console.log('Verified exact coverage, frame motion, reduced motion, portrait/landscape fit, age filters and PIN on source and package.')).catch(()=>process.exitCode=1);
+          JS
+          then echo "New companion actual rendering/accessibility failed"; exit 1; fi
+          grep -Fq 'Verified exact coverage, frame motion, reduced motion, portrait/landscape fit, age filters and PIN on source and package.' "$RUNNER_TEMP/quran-render.log"
+          echo "Actual companion coverage, motion, reduced motion, viewport, age and PIN checks passed in source and obfuscated package."
+      - name: Remove private checkout and temporary logs
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/quran-candidate" "$RUNNER_TEMP/quran-fixtures"
+          rm -f "$RUNNER_TEMP"/quran-*.log "$RUNNER_TEMP"/quran-test.*
