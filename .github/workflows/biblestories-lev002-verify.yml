@@ -191,6 +191,16 @@ jobs:
           cd "$root/app/old/mobile"
           npm ci --no-audit --no-fund >"$root/logs/npm" 2>&1 || { echo 'Locked npm dependencies failed'; exit 1; }
           npx --no-install playwright install --with-deps chromium >"$root/logs/chromium" 2>&1 || { echo 'Pinned Playwright Chromium installation failed'; exit 1; }
+          # The verified reader's actual platform glyph tests require Malayalam and Arabic fonts.
+          # Restore the same Noto font prerequisite explicitly; do not mock font results.
+          sudo apt-get update >"$root/logs/font-install" 2>&1 || { echo 'Font package repository setup failed'; exit 1; }
+          sudo apt-get install -y --no-install-recommends fonts-noto-core fontconfig >>"$root/logs/font-install" 2>&1 || { echo 'Noto platform font installation failed'; exit 1; }
+          fc-cache -f >"$root/logs/font-cache" 2>&1 || { echo 'Font cache setup failed'; exit 1; }
+          fc-list :lang=ml family >"$root/logs/fonts-ml"
+          fc-list :lang=ar family >"$root/logs/fonts-ar"
+          grep -qi 'Malayalam' "$root/logs/fonts-ml"
+          grep -qi 'Arabic' "$root/logs/fonts-ar"
+          echo 'Verified actual Malayalam and Arabic platform font availability'
           chrome="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           test -x "$chrome"
           printf '%s\n' "CHROMIUM=$chrome" "NODE_PATH=$root/app/old/mobile/node_modules" >> "$GITHUB_ENV"
@@ -224,13 +234,34 @@ jobs:
           JS
           node "$root/gates.cjs" >"$root/logs/gates" 2>&1 || { echo 'Exact chapter age/PIN verification failed'; exit 1; }
           grep -Fx 'Verified exact chapter age hide/show, direct route hide, wrong/correct PIN and transcript' "$root/logs/gates"
+          # Only fixed diagnostic labels and numeric test line/column may leave this runner.
+          cat > "$root/safe-diagnostic.py" <<'PY'
+          import re,sys
+          from pathlib import Path
+          surface,test,log=sys.argv[1:]
+          allowed={'player','reader','reader-bundled','native-recording','reader-omission','reader-source-notes','reader-verse-range','reader-arabic-notice','reader-haitian-audio'}
+          if surface not in {'source','packaged'} or test not in allowed:
+              print('Verification stage failed (diagnostic refused)')
+              sys.exit()
+          data=Path(log).read_text(errors='replace')
+          category='unknown error'
+          for label,pat in [('assertion failure',r'AssertionError|ERR_ASSERTION'),('timeout',r'TimeoutError|Timeout [0-9]+ms exceeded'),('type error',r'TypeError'),('reference error',r'ReferenceError'),('range error',r'RangeError'),('browser launch failure',r'browserType\.launch'),('file unavailable',r'ENOENT'),('syntax error',r'SyntaxError')]:
+              if re.search(pat,data): category=label;break
+          # Never echo exception text, stack paths, values, page DOM, assertion operands or raw logs.
+          loc=re.search(re.escape(test)+r'\.test\.cjs:(\d{1,5}):(\d{1,5})',data)
+          line=('; test line '+loc.group(1)+', column '+loc.group(2)) if loc else '; test location unavailable'
+          markers=['Russian','German','Tagalog','Italian','Swahili','Ukrainian','Igbo','Malayalam','Arabic']
+          seen=[m for m in markers if re.search(r'^'+m+r' platform fonts:',data,re.M)]
+          stage=('; last completed font check '+seen[-1]) if seen else '; no completed platform-font checkpoint'
+          print(f'{surface} {test} failed: {category}{line}{stage}')
+          PY
           cd old
           for test in player reader reader-bundled native-recording reader-omission reader-source-notes reader-verse-range reader-arabic-notice reader-haitian-audio; do
-            node "tests/$test.test.cjs" >"$root/logs/source-$test" 2>&1 || { echo "Source test failed: $test"; exit 1; }
+            node "tests/$test.test.cjs" >"$root/logs/source-$test" 2>&1 || { python "$root/safe-diagnostic.py" source "$test" "$root/logs/source-$test"; exit 1; }
           done
           (cd mobile && node build.mjs && node smoke.mjs) >"$root/logs/package" 2>&1 || { echo 'Source package builder or smoke failed'; exit 1; }
           for test in reader-bundled native-recording reader-omission reader-source-notes reader-verse-range reader-arabic-notice reader-haitian-audio; do
-            BIBLE_PACKAGE="$PWD/mobile/www" node "tests/$test.test.cjs" >"$root/logs/packaged-$test" 2>&1 || { echo "Packaged test failed: $test"; exit 1; }
+            BIBLE_PACKAGE="$PWD/mobile/www" node "tests/$test.test.cjs" >"$root/logs/packaged-$test" 2>&1 || { python "$root/safe-diagnostic.py" packaged "$test" "$root/logs/packaged-$test"; exit 1; }
           done
           for surface in source packaged; do
             grep -q 'Verified all 23780 publisher chapters and 622146 verse rows' "$root/logs/$surface-reader-bundled"
