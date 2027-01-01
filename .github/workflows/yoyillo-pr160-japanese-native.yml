@@ -1,0 +1,231 @@
+name: Yoyillo PR160 private-source Flutter verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/yoyillo-pr160-japanese-native.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yoyillo-pr160-japanese-native
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/yoyilloall
+          ref: 8e9b9fa4a42a1968d50ec5704717ac0bb571ac8c
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Checkout exact previous main without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/yoyilloall
+          ref: 0d0510c5b8f976c470ebedcaa66e8e16dca1439f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: baseline
+      - name: Verify source identity and content generation
+        working-directory: source
+        shell: bash
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = 8e9b9fa4a42a1968d50ec5704717ac0bb571ac8c
+          python -m unittest discover -s scripts > "$RUNNER_TEMP/yoy-python.log" 2>&1
+          python scripts/publish_native_translations.py > "$RUNNER_TEMP/yoy-generate.log" 2>&1
+          python scripts/publish_legacy_native_translations.py > "$RUNNER_TEMP/yoy-legacy-generate.log" 2>&1
+          python scripts/validate_legacy_native_translations.py > "$RUNNER_TEMP/yoy-validate.log" 2>&1
+          python scripts/publish_italian_native_translations.py > "$RUNNER_TEMP/yoy-italian-generate.log" 2>&1
+          python scripts/validate_native_translations.py --course portuguese > "$RUNNER_TEMP/yoy-portuguese-validate.log" 2>&1
+          python scripts/publish_portuguese_native_translations.py > "$RUNNER_TEMP/yoy-portuguese-generate.log" 2>&1
+          python scripts/validate_native_translations.py --course japanese > "$RUNNER_TEMP/yoy-japanese-validate.log" 2>&1
+          python scripts/publish_japanese_native_translations.py > "$RUNNER_TEMP/yoy-japanese-generate.log" 2>&1
+          git diff --quiet
+          python3 - <<'PY'
+          import os,pathlib,re
+          scan=(pathlib.Path(os.environ['RUNNER_TEMP'])/'yoy-python.log').read_text()
+          m=re.search(r'^Ran (\d+) tests',scan,re.M)
+          assert m and int(m.group(1))>=228 and re.search(r'^OK
+          grep -E '^Ran [0-9]+ tests|^OK$' "$RUNNER_TEMP/yoy-python.log"
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Compare exact baseline and candidate analyzer findings
+        shell: bash
+        run: |
+          set -e
+          test "$(git -C baseline rev-parse HEAD)" = 0d0510c5b8f976c470ebedcaa66e8e16dca1439f
+          test "$(git -C source rev-parse HEAD)" = 8e9b9fa4a42a1968d50ec5704717ac0bb571ac8c
+          for part in baseline source; do
+            (
+              cd "$part/apps/yoyilloall"
+              flutter pub get --enforce-lockfile > "$RUNNER_TEMP/yoy-$part-pub.log" 2>&1 || exit 1
+              set +e
+              flutter analyze --no-pub > "$RUNNER_TEMP/yoy-$part-analyze.log" 2>&1
+              echo "$part analyze exit: $?"
+            )
+          done
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re
+          from collections import Counter
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          found={}
+          for part in ('baseline','source'):
+              scan=(root/f'yoy-{part}-analyze.log').read_text(errors='replace')
+              issues=[]
+              for line in scan.splitlines():
+                  p=re.match(r'^\s*(info|warning|error)\s+•\s+(.*?)\s+•\s+(.*?)\s+•\s+(\S+)\s*$',line)
+                  if not p: continue
+                  sev,msg,path,code=p.groups()
+                  path=re.sub(r':\d+:\d+$','',path)
+                  digest=hashlib.sha256((sev+'\0'+msg+'\0'+path+'\0'+code).encode()).hexdigest()
+                  issues.append((sev,code,hashlib.sha256(path.encode()).hexdigest(),digest))
+              count=re.search(r'(\d+) issues? found',scan)
+              if count: assert len(issues)==int(count.group(1)), 'Analyzer issue parse incomplete'
+              else: assert 'No issues found' in scan and not issues
+              found[part]=Counter(issues)
+              print(part, 'severity counts:',dict(Counter(x[0] for x in issues)))
+              print(part, 'rule counts:',dict(Counter(x[1] for x in issues)))
+          added=found['source']-found['baseline']
+          removed=found['baseline']-found['source']
+          print('New analyzer issues:',sum(added.values()),'Removed:',sum(removed.values()))
+          for key,n in added.items(): print('New issue fingerprint:',key,'count',n)
+          assert not added and not any(k[0]=='error' for k in found['source']), 'New analysis issues or errors'
+          PY
+      - name: Run actual app Flutter tests
+        working-directory: source/apps/yoyilloall
+        shell: bash
+        run: |
+          set +e
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/yoy-pub.log" 2>&1
+          prc=$?
+          if [ "$prc" != 0 ]; then
+            echo "Flutter dependency resolution exit = $prc"
+            exit "$prc"
+          fi
+          flutter test --machine test/japanese_german_native_content_test.dart test/japanese_german_native_selector_test.dart test/japanese_native_startup_route_test.dart test/portuguese_german_native_content_test.dart test/portuguese_german_native_selector_test.dart test/portuguese_native_startup_route_test.dart test/italian_german_native_content_test.dart test/italian_german_native_selector_test.dart test/italian_native_startup_route_test.dart test/french_german_native_content_test.dart test/french_german_native_selector_test.dart test/french_native_startup_route_test.dart test/spanish_german_native_content_test.dart test/spanish_german_native_selector_test.dart test/spanish_native_startup_route_test.dart test/apple_eula_startup_test.dart test/revenuecat_lifecycle_guard_test.dart test/services/settings_service_test.dart test/providers/completed_content_languages_test.dart test/course_integration_test.dart > "$RUNNER_TEMP/yoy-focused.jsonl" 2>&1
+          frc=$?
+          flutter test --machine > "$RUNNER_TEMP/yoy-full.jsonl" 2>&1
+          trc=$?
+          set -e
+          echo "Flutter focused/full exit codes: $frc/$trc"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('focused','full'):
+              events=[]
+              for line in (root/f'yoy-{name}.jsonl').read_text(errors='replace').splitlines():
+                  try:
+                      x=json.loads(line)
+                      if isinstance(x,dict):events.append(x)
+                      elif isinstance(x,list):events.extend(v for v in x if isinstance(v,dict))
+                  except (ValueError,TypeError): pass
+              result=[e for e in events if e.get('type')=='done']
+              tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+              counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
+              assert not any(e.get('skipped') for e in tests), 'Unexpected skipped tests'
+              print(name, 'counts:', counts, 'completed:', bool(result), 'success:', result[-1].get('success') if result else False)
+              for e in events:
+                  if e.get('type')=='error':
+                      print('Error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
+              assert result and result[-1].get('success') and counts['success']>0 and (name!='full' or counts['success']>=379) and counts['failure']==counts['error']==0
+          PY
+          test "$frc" = 0 && test "$trc" = 0
+,scan,re.M), 'Expected retained and new Python tests'
+          PY
+          grep -E '^Ran [0-9]+ tests|^OK$' "$RUNNER_TEMP/yoy-python.log"
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Compare exact baseline and candidate analyzer findings
+        shell: bash
+        run: |
+          set -e
+          test "$(git -C baseline rev-parse HEAD)" = 0d0510c5b8f976c470ebedcaa66e8e16dca1439f
+          test "$(git -C source rev-parse HEAD)" = 8e9b9fa4a42a1968d50ec5704717ac0bb571ac8c
+          for part in baseline source; do
+            (
+              cd "$part/apps/yoyilloall"
+              flutter pub get --enforce-lockfile > "$RUNNER_TEMP/yoy-$part-pub.log" 2>&1 || exit 1
+              set +e
+              flutter analyze --no-pub > "$RUNNER_TEMP/yoy-$part-analyze.log" 2>&1
+              echo "$part analyze exit: $?"
+            )
+          done
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re
+          from collections import Counter
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          found={}
+          for part in ('baseline','source'):
+              scan=(root/f'yoy-{part}-analyze.log').read_text(errors='replace')
+              issues=[]
+              for line in scan.splitlines():
+                  p=re.match(r'^\s*(info|warning|error)\s+•\s+(.*?)\s+•\s+(.*?)\s+•\s+(\S+)\s*$',line)
+                  if not p: continue
+                  sev,msg,path,code=p.groups()
+                  path=re.sub(r':\d+:\d+$','',path)
+                  digest=hashlib.sha256((sev+'\0'+msg+'\0'+path+'\0'+code).encode()).hexdigest()
+                  issues.append((sev,code,hashlib.sha256(path.encode()).hexdigest(),digest))
+              count=re.search(r'(\d+) issues? found',scan)
+              if count: assert len(issues)==int(count.group(1)), 'Analyzer issue parse incomplete'
+              else: assert 'No issues found' in scan and not issues
+              found[part]=Counter(issues)
+              print(part, 'severity counts:',dict(Counter(x[0] for x in issues)))
+              print(part, 'rule counts:',dict(Counter(x[1] for x in issues)))
+          added=found['source']-found['baseline']
+          removed=found['baseline']-found['source']
+          print('New analyzer issues:',sum(added.values()),'Removed:',sum(removed.values()))
+          for key,n in added.items(): print('New issue fingerprint:',key,'count',n)
+          assert not added and not any(k[0]=='error' for k in found['source']), 'New analysis issues or errors'
+          PY
+      - name: Run actual app Flutter tests
+        working-directory: source/apps/yoyilloall
+        shell: bash
+        run: |
+          set +e
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/yoy-pub.log" 2>&1
+          prc=$?
+          if [ "$prc" != 0 ]; then
+            echo "Flutter dependency resolution exit = $prc"
+            exit "$prc"
+          fi
+          flutter test --machine test/portuguese_german_native_content_test.dart test/portuguese_german_native_selector_test.dart test/portuguese_native_startup_route_test.dart test/italian_german_native_content_test.dart test/italian_german_native_selector_test.dart test/italian_native_startup_route_test.dart test/french_german_native_content_test.dart test/french_german_native_selector_test.dart test/french_native_startup_route_test.dart test/spanish_german_native_content_test.dart test/spanish_german_native_selector_test.dart test/spanish_native_startup_route_test.dart test/apple_eula_startup_test.dart test/revenuecat_lifecycle_guard_test.dart test/services/settings_service_test.dart test/providers/completed_content_languages_test.dart test/course_integration_test.dart > "$RUNNER_TEMP/yoy-focused.jsonl" 2>&1
+          frc=$?
+          flutter test --machine > "$RUNNER_TEMP/yoy-full.jsonl" 2>&1
+          trc=$?
+          set -e
+          echo "Flutter focused/full exit codes: $frc/$trc"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('focused','full'):
+              events=[]
+              for line in (root/f'yoy-{name}.jsonl').read_text(errors='replace').splitlines():
+                  try:
+                      x=json.loads(line)
+                      if isinstance(x,dict):events.append(x)
+                      elif isinstance(x,list):events.extend(v for v in x if isinstance(v,dict))
+                  except (ValueError,TypeError): pass
+              result=[e for e in events if e.get('type')=='done']
+              tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+              counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
+              print(name, 'counts:', counts, 'completed:', bool(result), 'success:', result[-1].get('success') if result else False)
+              for e in events:
+                  if e.get('type')=='error':
+                      print('Error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
+              assert result and result[-1].get('success') and counts['success']>0 and (name!='full' or counts['success']>=371) and counts['failure']==counts['error']==0
+          PY
+          test "$frc" = 0 && test "$trc" = 0
