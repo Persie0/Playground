@@ -1,0 +1,62 @@
+name: FileRepair 168 safe Dart analyzer diagnostic
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-168-analyzer-diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 9bb5970e532650b1403d8e5390586aabb101322f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Determine analyzer error locations without source or messages
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 9bb5970e532650b1403d8e5390586aabb101322f
+          flutter pub get --enforce-lockfile >"$RUNNER_TEMP/fr168-diagnostic-pub.log" 2>&1
+          flutter gen-l10n >"$RUNNER_TEMP/fr168-diagnostic-gen.log" 2>&1
+          set +e
+          dart analyze --format=machine >"$RUNNER_TEMP/fr168-diagnostic.log" 2>&1
+          rc=$?
+          set -e
+          echo "Dart analyzer exit code: $rc"
+          python3 - <<'PY'
+          import os,pathlib,re,hashlib
+          changed=set(["lib/main.dart","lib/repair.dart","lib/recovery_preview.dart","lib/format_selector.dart","lib/archive_preview_names.dart","test/support/rar5_path_fixture.dart","test/path_rar5_bridge_test.dart","test/path_recovery_widget_test.dart"])
+          root=pathlib.Path.cwd()
+          counts={}
+          for line in (pathlib.Path(os.environ['RUNNER_TEMP'])/'fr168-diagnostic.log').read_text(errors='replace').splitlines():
+              parts=line.split('|',7)
+              if len(parts)!=8 or parts[0] not in {'ERROR','WARNING','INFO'}: continue
+              severity,typ,code,file,ln,col,length,_=parts
+              if not re.fullmatch(r'[A-Z_]+',typ) or not re.fullmatch(r'[A-Z_]+',code) or not all(x.isdigit() for x in (ln,col,length)): continue
+              counts[severity]=counts.get(severity,0)+1
+              try: rel=str(pathlib.Path(file).resolve().relative_to(root))
+              except ValueError: continue
+              if severity=='ERROR':
+                  dest=rel if rel in changed else 'other-file-'+hashlib.sha256(rel.encode()).hexdigest()[:12]
+                  print('SAFE_ANALYZER',severity,typ,code,dest,ln,col,length)
+          print('Analyzer severity totals:',counts)
+          PY
+      - name: Remove private diagnostic logs
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/fr168-diagnostic*.log
