@@ -162,8 +162,8 @@ jobs:
           import re,sys
           from pathlib import Path
           stage,log,reason=sys.argv[1:]
-          allowed={'pub','analyze','test','bundle','bundle-integrity'}
-          causes={'command-failed','missing-clean-analysis-summary','unexpected-test-count-or-summary','missing-real-recording-test','test-skip-detected','bundle-integrity-failed'}
+          allowed={'pub','analyze','test','recording-test','bundle','bundle-integrity'}
+          causes={'command-failed','missing-clean-analysis-summary','unexpected-test-count-or-summary','missing-real-recording-test','missing-recording-fixtures','unexpected-recording-test-count-or-summary','recording-test-skip-detected','test-skip-detected','bundle-integrity-failed'}
           if stage not in allowed or reason not in causes:
               print('Flutter verification diagnostic refused')
               sys.exit()
@@ -192,9 +192,21 @@ jobs:
           echo 'Flutter analysis passed; no issues'
           flutter --no-version-check test --no-pub --reporter expanded >"$root/logs/test" 2>&1 || fail test command-failed
           grep -Eq "\+${EXPECTED_FLUTTER_TESTS}: All tests passed!" "$root/logs/test" || fail test unexpected-test-count-or-summary
-          grep -q 'real published English timing and 7 recording samples verify exact bytes' "$root/logs/test" || fail test missing-real-recording-test
           if grep -Eq '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+\+[0-9]+[[:space:]]+~[1-9][0-9]*([[:space:]]|:)' "$root/logs/test" || grep -Eq '[[:space:]]+[~][0-9]+:' "$root/logs/test"; then fail test test-skip-detected; fi
-          echo "Flutter ${EXPECTED_FLUTTER_TESTS} tests passed without skips, actual recording test seen"
+          echo "Flutter ${EXPECTED_FLUTTER_TESTS} full tests passed without skips"
+          # The expanded parallel reporter may omit a particular test name even
+          # when all tests pass. Select the exact real-recording test directly
+          # instead of relying on its name appearing in the full reporter.
+          sample_test='real published English timing and 7 recording samples verify exact bytes'
+          test -n "${SCRIPTURE_RELEASE_FIXTURES:-}" || fail recording-test missing-recording-fixtures
+          test -n "${HAITIAN_AUDIO_FIXTURES:-}" || fail recording-test missing-recording-fixtures
+          for fixture in eng-gen1.mp3 eng-psa119.mp3 spa-gen1.mp3 spa-psa119.mp3 por-gen1.mp3 por-psa119.mp3 por-mat1.mp3 bsb-gen1-words.json bsb-timing-ot.json bsb-timing-nt.json; do
+            test -s "$SCRIPTURE_RELEASE_FIXTURES/$fixture" || fail recording-test missing-recording-fixtures
+          done
+          flutter --no-version-check test --no-pub --reporter expanded --name "^$sample_test$" test/scripture_test.dart >"$root/logs/recording-test" 2>&1 || fail recording-test command-failed
+          grep -Eq '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+\+1: All tests passed!' "$root/logs/recording-test" || fail recording-test unexpected-recording-test-count-or-summary
+          if grep -Eq '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+\+[0-9]+[[:space:]]+~[1-9][0-9]*([[:space:]]|:)' "$root/logs/recording-test" || grep -Eq '[[:space:]]+[~][0-9]+:' "$root/logs/recording-test"; then fail recording-test recording-test-skip-detected; fi
+          echo 'Explicit exact real recording-and-timing test: 1 passed, zero skipped (7 published recordings and 3 timing files)'
           flutter --no-version-check build bundle --debug --target-platform=linux-x64 --no-pub >"$root/logs/bundle" 2>&1 || fail bundle command-failed
           echo 'Flutter Linux debug bundle build passed'
           python - <<'PY' > "$root/logs/bundle-integrity" 2>&1 || fail bundle-integrity bundle-integrity-failed
