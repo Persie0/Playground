@@ -1,0 +1,63 @@
+name: FileRepair 175 native GREEN private-source verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-175-green-native-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr175-green-native-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: fee284b0779b151c69c359f1f09f380731773bd6
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = fee284b0779b151c69c359f1f09f380731773bd6
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          rustup run 1.100.1 cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/fr175-metadata.json"
+          rustup run 1.100.1 cargo tree --locked -e features -p bzip2 > "$RUNNER_TEMP/fr175-features.log"
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          m=json.loads((p/'fr175-metadata.json').read_text())
+          chosen={x['name']: x['version'] for x in m['packages'] if x['name'] in ('bzip2','libbz2-rs-sys')}
+          assert chosen=={'bzip2':'0.6.1','libbz2-rs-sys':'0.2.8'}, chosen
+          for x in m['resolve']['nodes']:
+              if 'libbz2-rs-sys@0.2.8' in x['id']:
+                  assert not any('disable' in f for f in x['features']), x['features']
+          print('Pinned bzip2 wrapper and pure Rust backend metadata verified.')
+          PY
+          rustup run 1.100.1 cargo test --locked path_repair_bzip2_56_mib_restores_single_original_stream_magic_bit -- --nocapture > "$RUNNER_TEMP/fr175-green-native.log" 2>&1 || { python3 - <<'PY'
+          import os,pathlib,re,hashlib
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'fr175-green-native.log').read_text(errors='replace')
+          for line in s.splitlines():
+              if re.match(r'^error(?:\[E\d+\])?:',line): print(line[:150])
+              elif 'panicked at ' in line or 'test result:' in line: print(line[:150])
+          PY
+          exit 1; }
+          grep -E 'test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/fr175-green-native.log"
+      - name: Remove private test logs
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/fr175-green-native.log" "$RUNNER_TEMP/fr175-metadata.json" "$RUNNER_TEMP/fr175-features.log"
