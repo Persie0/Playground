@@ -1,0 +1,95 @@
+name: FileRepair 172 targeted CAB diagnostic
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-172-cab-diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr172-cab-diagnostic
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: ef500b5955335d3186a34845fe6660604b68e58f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ef500b5955335d3186a34845fe6660604b68e58f
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          rustup run 1.100.1 cargo build --locked > "$RUNNER_TEMP/fr-flutter-rust.log" 2>&1 || { echo "Rust bridge build failed"; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-flutter-rust.log" | sort -u || true; exit 1; }
+          test -s "$PWD/target/debug/librust_lib_repair.so"
+          echo "RUST_REPAIR_BRIDGE_LIB=$PWD/target/debug/librust_lib_repair.so" >> "$GITHUB_ENV"
+          echo 'Native bridge compiled'
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Ensure real media preview verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! command -v clang >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg clang >/dev/null
+          fi
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("archive")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libarchive-dev >/dev/null
+          fi
+          python3 -c 'import ctypes,ctypes.util; ctypes.CDLL(ctypes.util.find_library("archive"))'
+      - name: Exact failing CAB test with safe diagnostic
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/fr172-pub.log" 2>&1 || { echo 'Dependency resolution failed'; exit 1; }
+          flutter gen-l10n > "$RUNNER_TEMP/fr172-l10n.log" 2>&1 || { echo 'Localization failed'; exit 1; }
+          set +e
+          flutter test --machine --concurrency=1 test/path_cab_bridge_test.dart test/path_recovery_widget_test.dart --name '(CAB|cab)' > "$RUNNER_TEMP/fr172-target.jsonl" 2>&1
+          rc=$?
+          set -e
+          python3 - <<'PY'
+          import json,os,pathlib,re
+          data=(pathlib.Path(os.environ['RUNNER_TEMP'])/'fr172-target.jsonl').read_text(errors='replace')
+          events=[]
+          for line in data.splitlines():
+              try: events.append(json.loads(line))
+              except ValueError: pass
+          for e in events:
+              if not isinstance(e,dict) or e.get('type')!='error': continue
+              raw=str(e.get('error',''))+'\n'+str(e.get('stackTrace',''))
+              cat='unclassified'
+              for label,pat in [('format-error','FormatException'),('filesystem-error','FileSystemException'),('assertion','TestFailure|Expected:|Actual:'),('timeout','TimeoutException'),('process-error','ProcessException'),('native-error','PATH_INTEGRITY|PATH_UNSUPPORTED|PATH_RESOURCE')]:
+                  if re.search(pat,raw): cat=label;break
+              markers=[x for x in ['CAB','CFDATA','archive','checksum','libarchive','preview','CRC','Incorrect length','EXACT','FileSystemException','No such file','Expected','Actual','no matching','widgets','PATH_INTEGRITY','PATH_UNSUPPORTED','PATH_RESOURCE','not found','not empty','header','member','No fix','Successful','Failed'] if x.lower() in raw.lower()]
+              loc=re.search(r'(?:test/path_cab_bridge_test\.dart|test/path_recovery_widget_test\.dart|test/support/cab_path_fixture\.dart|lib/archive_preview_names\.dart|lib/repair\.dart):(\d{1,5})(?::(\d{1,5}))?',raw)
+              print('CAB target failure category:',cat,'safe markers:',markers,'test/source line:',loc.group(1) if loc else 'unavailable','column:',loc.group(2) if loc and loc.group(2) else 'unavailable')
+              num=re.search(r'Expected:\s*<?(\d{1,12})>?\s*\n\s*Actual:\s*<?(\d{1,12})>?',raw)
+              if num: print('Numeric-only comparison expected/actual:',num.group(1),num.group(2))
+          print('CAB targeted success:',any(e.get('type')=='done' and e.get('success') for e in events if isinstance(e,dict)))
+          PY
+          test "$rc" = 0
+      - name: Remove private diagnostic logs
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/fr172-*
