@@ -1,0 +1,91 @@
+name: Verify Flutter builder cache policy PR44
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/firebase-builder-flutter-cache-pr44.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact builder candidate
+        uses: actions/checkout@v7
+        with:
+          repository: Persie0/firebase_tester_builder
+          ref: 4fc245196f2abd69bb4551c613a76da97cf9782d
+          persist-credentials: false
+          path: builder
+      - name: Verify repository and workflow regression suite
+        working-directory: builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 4fc245196f2abd69bb4551c613a76da97cf9782d
+          python3 -m pip install --quiet google-api-python-client==2.204.1 PyYAML
+          python3 -m unittest discover -s tests -v
+          python3 - <<'PY'
+          import pathlib,re,subprocess,yaml
+          for name in ('play_auto.yml','debug_create_app.yml','debug_build_release_reusable.yml'):
+              p=pathlib.Path('.github/workflows')/name
+              d=yaml.load(p.read_text(),Loader=yaml.BaseLoader)
+              assert 'on' in d and 'jobs' in d
+              for job in d['jobs'].values():
+                  for step in job.get('steps',[]):
+                      if step.get('shell')=='bash' and 'run' in step:
+                          run=re.sub(r'\$\{\{.*?\}\}', 'PLACEHOLDER', step['run'], flags=re.S)
+                          subprocess.run(['bash','-n'],input=run,text=True,check=True)
+              print(name, 'YAML and all Bash scripts passed')
+          PY
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '21.x'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install latest stable Flutter without per-app pub cache
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+          pub-cache: false
+      - name: Create isolated synthetic Flutter fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter create --platforms=android --no-pub --project-name smoke_app "$RUNNER_TEMP/smoke_app"
+      - name: Setup Gradle using proposed shared cache policy
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: enhanced
+          cache-cleanup: always
+          gradle-home-cache-excludes: |
+            caches/build-cache-1
+      - name: Execute candidate memory and dependency scripts on synthetic app
+        shell: bash
+        env:
+          GRADLE_HEAP: 6g
+          UPGRADE_APPODEAL: 'false'
+        run: |
+          set -euo pipefail
+          export PROJECT_ROOT="$RUNNER_TEMP/smoke_app"
+          python3 - <<'PY'
+          import os,pathlib,subprocess,yaml
+          d=yaml.load(pathlib.Path('builder/.github/workflows/play_auto.yml').read_text(),Loader=yaml.BaseLoader)
+          for name in ('Configure Gradle memory','Resolve Flutter dependencies'):
+              step=next(x for x in d['jobs']['build']['steps'] if x.get('name')==name)
+              subprocess.run(['bash','-c',step['run']],check=True,env=os.environ)
+          PY
+          cd "$PROJECT_ROOT"
+          flutter analyze --no-pub
+          flutter test --no-pub
+          flutter build appbundle --release --no-pub
+          flutter build apk --debug --no-pub
+          test -s build/app/outputs/bundle/release/app-release.aab
+          test -s build/app/outputs/flutter-apk/app-debug.apk
+          echo 'Synthetic AAB and APK built successfully; no app or release was published.'
