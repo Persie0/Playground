@@ -1,0 +1,387 @@
+name: Bible Stories exact candidate verification
+on:
+  push:
+    paths:
+      - '.github/workflows/biblestories-num003-verify.yml'
+permissions:
+  contents: read
+concurrency:
+  group: bible-stories-NUM-003
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CANDIDATE_SHA: '51fccb518c12380fb66b564a8c124e5b7eab8672'
+      BASE_SHA: '07deade25c9d07c4f6d715410ccff29cb4b20797'
+      CHAPTER_ID: 'NUM-003'
+      CHAPTER_PATH: 'chapters/numbers/003.html'
+      SEALED_NAME: 'NUM-003.js'
+      PUBLIC_BASE_TREE: '60ba8a6280d72cedc1a152ae70784783a4b70dc4'
+      EXPECTED_CATALOG_SHA: 'd8c4353247aa346b8fb49632b965530c0d12b50d'
+      EXPECTED_CAPTION_SHA: 'dcd67a401710306b24b4edb2cc7071a9799cdf8c'
+      EXPECTED_FLUTTER_TESTS: '57'
+      EXPECTED_ORIGINALS: '120'
+      EXPECTED_FAMILIES: '103'
+      EXPECTED_VERSES: '51'
+      EXPECTED_FILES: |
+        assets/chapters/numbers/003.js
+        old/chapters/numbers/003.js
+        old/chapters/numbers/003.html
+        test/chapter_sync_test.dart
+        old/catalog.js
+        old/README.md
+        assets/stories.json
+    steps:
+      - name: Fetch exact private candidate and baseline
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_SHA" != "$BASE_SHA" ]]
+          [[ "$CHAPTER_ID" =~ ^[A-Z0-9]{3}-[0-9]{3}(-FAMILY)?$ && "$SEALED_NAME" =~ ^[A-Z0-9-]+[a-z]*\.js$ ]]
+          [[ "$CHAPTER_PATH" =~ ^chapters/[a-z0-9-]+/[0-9]{3}(-family)?\.html$ ]]
+          [[ "$EXPECTED_FLUTTER_TESTS" =~ ^[0-9]+$ && "$EXPECTED_ORIGINALS" =~ ^[0-9]+$ && "$EXPECTED_FAMILIES" =~ ^[0-9]+$ && "$EXPECTED_VERSES" =~ ^[0-9]+$ ]]
+          test -n "$CHECKOUT_TOKEN"
+          root="$RUNNER_TEMP/bible-verify"
+          mkdir -p "$root/app" "$root/logs"
+          git -C "$root/app" init -q
+          git -C "$root/app" remote add origin https://github.com/Persie0/biblestories.git
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          export GIT_TERMINAL_PROMPT=0
+          git -C "$root/app" fetch --no-tags --depth=1 origin "$CANDIDATE_SHA" "$BASE_SHA" >"$root/logs/checkout" 2>&1 || { echo 'Private checkout failed'; exit 1; }
+          unset CHECKOUT_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$root/app" checkout -q --detach "$CANDIDATE_SHA" >"$root/logs/candidate" 2>&1
+          git -C "$root/app" worktree add --detach "$root/base" "$BASE_SHA" >"$root/logs/base" 2>&1
+          test "$(git -C "$root/app" rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git -C "$root/base" rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C "$root/app" cat-file -p "$CANDIDATE_SHA" | sed -n 's/^parent //p' | head -1)" = "$BASE_SHA"
+          git -C "$root/app" diff --name-only "$BASE_SHA" "$CANDIDATE_SHA" | LC_ALL=C sort > "$root/actual-files"
+          printf '%s\n' "$EXPECTED_FILES" | sed '/^[[:space:]]*$/d' | LC_ALL=C sort > "$root/expected-files"
+          cmp -s "$root/actual-files" "$root/expected-files" || { echo 'Changed path set differs'; exit 1; }
+          echo "Verified exact candidate and base; $(wc -l < "$root/actual-files") expected changed paths"
+      - name: Install exact Node and Flutter from verified official archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/bible-verify"
+          mkdir -p "$root/sdk" "$root/downloads"
+          cd "$root/downloads"
+          curl -fsSL --retry 3 https://nodejs.org/dist/v24.24.0/SHASUMS256.txt -o node-SHASUMS
+          curl -fsSL --retry 3 https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz -o node-v24.24.0-linux-x64.tar.xz
+          grep -E '^([0-9a-f]{64})  node-v24.24.0-linux-x64.tar.xz$' node-SHASUMS | sha256sum --check --status
+          tar -xJf node-v24.24.0-linux-x64.tar.xz -C "$root/sdk"
+          curl -fsSL --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json -o flutter-releases.json
+          python - <<'PY'
+          import json,re
+          r=json.load(open('flutter-releases.json'))
+          rows=[x for x in r['releases'] if x['version']=='3.50.4' and x['channel']=='stable' and x.get('dart_sdk_arch','x64')=='x64']
+          assert len(rows)==1
+          x=rows[0]
+          assert re.fullmatch(r'stable/linux/flutter_linux_[A-Za-z0-9.\-]+-stable.tar.xz',x['archive']) and re.fullmatch('[a-f0-9]{64}',x['sha256'])
+          open('flutter-url','w').write(r['base_url']+'/'+x['archive'])
+          open('flutter-sha','w').write(x['sha256']+'  flutter.tar.xz\n')
+          PY
+          curl -fsSL --retry 3 "$(cat flutter-url)" -o flutter.tar.xz
+          sha256sum --check --status flutter-sha
+          tar -xJf flutter.tar.xz -C "$root/sdk"
+          rm -rf "$root/downloads"
+          printf '%s\n' "$root/sdk/node-v24.24.0-linux-x64/bin" "$root/sdk/flutter/bin" >> "$GITHUB_PATH"
+          printf '%s\n' 'CI=true' 'FLUTTER_SUPPRESS_ANALYTICS=true' 'DART_SUPPRESS_ANALYTICS=true' >> "$GITHUB_ENV"
+          echo 'Official Node and Flutter archive SHA-256 verified'
+      - name: Prepare source and exact sealed/public delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/bible-verify"
+          (cd "$root/base" && node prepare.mjs) >"$root/logs/prepare-base" 2>&1 || { echo 'Baseline prepare failed'; exit 1; }
+          (cd "$root/app" && node prepare.mjs) >"$root/logs/prepare" 2>&1 || { echo 'Candidate prepare failed'; exit 1; }
+          cd "$root/app"
+          cat > "$root/verify-delta.cjs" <<'JS'
+          const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
+          const root=process.env.RUNNER_TEMP+'/bible-verify',base=root+'/base',app=root+'/app';
+          const hash=(tag,buf)=>crypto.createHash('sha1').update(Buffer.from(tag+' '+buf.length+'\0')).update(buf).digest('hex');
+          const blob=f=>hash('blob',fs.readFileSync(f));
+          function tree(dir){const rows=fs.readdirSync(dir,{withFileTypes:true}).map(e=>{assert(e.isFile()||e.isDirectory());const f=path.join(dir,e.name);return {sort:e.name+(e.isDirectory()?'/':''),bytes:Buffer.concat([Buffer.from((e.isDirectory()?'40000':'100644')+' '+e.name+'\0'),Buffer.from(e.isDirectory()?tree(f):blob(f),'hex')])}}).sort((a,b)=>Buffer.compare(Buffer.from(a.sort),Buffer.from(b.sort)));return hash('tree',Buffer.concat(rows.map(x=>x.bytes)))}
+          function map(dir){return Object.fromEntries(fs.readdirSync(dir,{recursive:true,withFileTypes:true}).filter(x=>x.isFile()).map(x=>{const f=path.join(x.parentPath??x.path,x.name);return [path.relative(dir,f).split(path.sep).join('/'),blob(f)]}))}
+          assert.equal(hash('tree',Buffer.concat([Buffer.from('40000 little\0'),Buffer.from(tree(base+'/content'),'hex')])),process.env.PUBLIC_BASE_TREE);
+          const old=map(base+'/content'),next=map(app+'/content'),caption=process.env.CHAPTER_PATH.replace(/\.html$/,'.json');
+          assert(Object.keys(old).every(k=>k in next));assert.deepEqual(Object.keys(next).filter(k=>next[k]!==old[k]).sort(),[caption,'stories.json'].sort());
+          assert.equal(next['stories.json'],process.env.EXPECTED_CATALOG_SHA);assert.equal(next[caption],process.env.EXPECTED_CAPTION_SHA);
+          assert(Object.keys(next).every(k=>!/[.](?:js|bin|dart|mp3|html)$/.test(k)));
+          const rows=JSON.parse(fs.readFileSync(app+'/content/stories.json')),original=rows.filter(r=>!r.originalId),family=rows.filter(r=>r.originalId);
+          assert.equal(original.length,Number(process.env.EXPECTED_ORIGINALS));assert.equal(family.length,Number(process.env.EXPECTED_FAMILIES));
+          const row=rows.find(r=>r.id===process.env.CHAPTER_ID);assert(row&&row.path===process.env.CHAPTER_PATH);
+          const caps=JSON.parse(fs.readFileSync(app+'/content/'+caption));const actual=[];for(const c of caps){const ref=c.reference.match(/:(\d+)(?:–(\d+))?$/);assert(ref&&c.duration>0&&c.caption&&c.title);for(let n=+ref[1];n<=+(ref[2]||ref[1]);n++)actual.push(n)}
+          assert.deepEqual(actual,Array.from({length:Number(process.env.EXPECTED_VERSES)},(_,i)=>i+1));
+          const key=r=>Buffer.from(fs.readFileSync(r+'/lib/animation_key.dart','utf8').match(/'([^']+)'/)[1],'base64');
+          function unseal(r,name){const b=fs.readFileSync(r+'/sealed/'+name+'.bin');const d=crypto.createDecipheriv('aes-256-gcm',key(r),b.subarray(0,12));d.setAAD(Buffer.from(name));d.setAuthTag(b.subarray(-16));return Buffer.concat([d.update(b.subarray(12,-16)),d.final()]);}
+          const prior=fs.readdirSync(base+'/sealed').filter(n=>n.endsWith('.bin')).map(n=>n.slice(0,-4));
+          const current=fs.readdirSync(app+'/sealed').filter(n=>n.endsWith('.bin')).map(n=>n.slice(0,-4));
+          assert.deepEqual(current.filter(x=>!prior.includes(x)),[process.env.SEALED_NAME]);assert.equal(current.length,prior.length+1);
+          for(const name of prior)assert(unseal(base,name).equals(unseal(app,name)));
+          console.log('Verified '+original.length+' originals, '+family.length+' family adaptations, '+actual.length+' contiguous verse references, '+caps.length+' scenes, '+prior.length+' unchanged previous decrypted seals, exactly two public delta JSONs');
+          JS
+          node "$root/verify-delta.cjs" > "$root/logs/delta" 2>&1 || { echo 'Exact delta verification failed'; exit 1; }
+          grep -E '^Verified [0-9]+ originals, [0-9]+ family adaptations, [0-9]+ contiguous verse references, [0-9]+ scenes, [0-9]+ unchanged previous decrypted seals, exactly two public delta JSONs$' "$root/logs/delta"
+      - name: Download exact permitted public recording and timing fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/bible-verify"
+          cd "$root/app"
+          cat > "$root/fixture-download.cjs" <<'JS'
+          const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),zlib=require('node:zlib'),crypto=require('node:crypto'),a=require('node:assert/strict');
+          const root=process.env.RUNNER_TEMP+'/bible-verify',out=root+'/fixtures',ht=root+'/haitian';
+          fs.mkdirSync(out,{recursive:true});fs.mkdirSync(ht+'/ot',{recursive:true});fs.mkdirSync(ht+'/nt',{recursive:true});
+          const ctx={window:{}};vm.runInNewContext(fs.readFileSync('old/scripture-editions.js','utf8'),ctx);
+          const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
+          async function get(ref,dest){a(/^[0-9a-f]{64}$/.test(ref.sha256)&&Number.isSafeInteger(ref.bytes)&&ref.bytes>0&&ref.bytes<32*1024*1024);const url=new URL(ref.url);a(url.origin==='https://github.com'&&url.pathname.startsWith('/Persie0/bible/releases/download/'));let data;for(let i=0;i<3;i++){try{const r=await fetch(url,{signal:AbortSignal.timeout(60000)});a(r.ok);const final=new URL(r.url);a(final.protocol==='https:'&&['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(final.hostname));data=Buffer.from(await r.arrayBuffer());a.equal(data.length,ref.bytes);a.equal(sha(data),ref.sha256);break}catch(e){if(i===2)throw e;await new Promise(r=>setTimeout(r,1500))}}fs.writeFileSync(dest,data);return data}
+          (async()=>{let audioCount=0;for(const [id,prefix] of [['eng-bsb','eng'],['spa-rv1909','spa'],['por-bpm-20261008','por'],['hat-bsa2023-20261229','hat']]){const e=ctx.window.ScriptureEditions.find(e=>e.id===id);a(e?.recordings);const b=fs.readFileSync(path.join('old',e.recordings.path));a.equal(sha(b),e.recordings.sha256);a.equal(b.length,e.recordings.bytes);const parts=JSON.parse(zlib.gunzipSync(b));for(const [book,chapter,stem] of [[1,1,'gen1'],[19,119,'psa119'],...(['por','hat'].includes(prefix)?[[40,1,'mat1']]:[])]){const part=book<=39?'ot':'nt',m=JSON.parse(parts[part]);const found=m.chapters.find(v=>(v.book_number??v.book)===book&&v.chapter===chapter),r=found.audio||found;const dest=prefix==='hat'?path.join(ht,part,new URL(r.url).pathname.split('/').pop()):path.join(out,prefix+'-'+stem+'.mp3');await get(r,dest);audioCount++;}}
+          const registry=fs.readFileSync('lib/scripture_registry.dart','utf8');const refs=[...registry.matchAll(/"url": "(https:\/\/github\.com\/Persie0\/bible\/releases\/download\/bsb-timings-(ot|nt)-v1\/timing-index\.json)",\s*"bytes": (\d+),\s*"sha256": "([a-f0-9]{64})"/g)];a.equal(refs.length,2);let timingCount=0;for(const [,url,part,bytes,sha256] of refs){const idx=JSON.parse(await get({url,bytes:+bytes,sha256},path.join(out,'bsb-timing-'+part+'.json')));timingCount++;if(part==='ot'){const name='BSB_01_Gen_001_H_words.json';const ref=idx.chapters.find(x=>x.name===name);a(ref);await get({...ref,url:new URL(name,url).href},path.join(out,'bsb-gen1-words.json'));timingCount++}}
+          a.equal(audioCount,10);a.equal(timingCount,3);console.log('Verified 10 exact published recordings and 3 timing files')})().catch(()=>process.exit(1));
+          JS
+          node "$root/fixture-download.cjs" >"$root/logs/fixtures" 2>&1 || { echo 'Exact public fixture download failed'; exit 1; }
+          grep -Fx 'Verified 10 exact published recordings and 3 timing files' "$root/logs/fixtures"
+          printf '%s\n' "SCRIPTURE_RELEASE_FIXTURES=$root/fixtures" "BIBLE_AUDIO_FIXTURES=$root/fixtures" "HAITIAN_AUDIO_FIXTURES=$root/haitian" "BSB_GEN1_MP3=$root/fixtures/eng-gen1.mp3" "SPA_GEN1_MP3=$root/fixtures/spa-gen1.mp3" >> "$GITHUB_ENV"
+      - name: Flutter analyze, full non-skipped tests, Linux sealed asset bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/bible-verify"
+          cd "$root/app"
+          cat > "$root/safe-flutter-diagnostic.py" <<'PY'
+          import re,sys
+          from pathlib import Path
+          stage,log,reason=sys.argv[1:]
+          allowed={'pub','analyze','test','recording-test','bundle','bundle-integrity'}
+          causes={'command-failed','missing-clean-analysis-summary','unexpected-test-count-or-summary','missing-real-recording-test','missing-recording-fixtures','unexpected-recording-test-count-or-summary','recording-test-skip-detected','test-skip-detected','bundle-integrity-failed'}
+          if stage not in allowed or reason not in causes:
+              print('Flutter verification diagnostic refused')
+              sys.exit()
+          data=Path(log).read_text(errors='replace') if Path(log).exists() else ''
+          category='unclassified'
+          for label,pat in [('network/registry',r'(?i)socketexception|connection (?:reset|refused|closed|timed out)|could not resolve host|network is unreachable|TLS handshake|HTTP (?:429|5[0-9][0-9])|failed to download|pub\.dev.*(?:unavailable|timed out)|connection error'),('timeout',r'(?i)timeoutexception|timed out|timeout [0-9]+ms'),('dependency/lockfile',r'(?i)version solving failed|lockfile.*(?:changed|out of date|doesn.t match)|dependency resolution failed'),('assertion/test failure',r'(?i)assertionerror|testfailure|some tests failed|expected:|exception caught by flutter test'),('analysis/compiler error',r'(?i)error -|compilation failed|compile error|analysis found|issues? found'),('resource limit',r'(?i)no space left|out of memory|resource temporarily unavailable|terminated|killed'),('missing file/tool',r'(?i)no such file|not found|filesystemexception')]:
+              if re.search(pat,data): category=label;break
+          # Never echo exception content, actual/expected values, source text, paths, or raw logs.
+          progress=re.findall(r'^\s*[0-9]+:[0-9]+\s+\+(\d+)(?:\s+~(\d+))?(?:\s+-(\d+))?:',data,re.M)
+          counts=''
+          if progress:
+              passed,skipped,failed=progress[-1]
+              counts=f'; last progress passed={int(passed)}, skipped={int(skipped or 0)}, failed={int(failed or 0)}'
+          clean=bool(re.search(r'No issues found!',data))
+          allpassed=bool(re.search(r'All tests passed!',data))
+          sample=bool(re.search(r'real published English timing and 7 recording samples verify exact bytes',data))
+          loc=re.search(r'(?:test|lib)/[A-Za-z0-9_./-]+\.dart:(\d{1,5})(?::(\d{1,5}))?',data)
+          location=('; Dart line '+loc.group(1)+((', column '+loc.group(2)) if loc.group(2) else '')) if loc else ''
+          print(f'Flutter stage {stage}: {reason}; category {category}{counts}{location}; clean-analysis-summary={int(clean)}, all-tests-passed-summary={int(allpassed)}, real-recording-test-seen={int(sample)}')
+          PY
+          fail() { python "$root/safe-flutter-diagnostic.py" "$1" "$root/logs/$1" "$2"; exit 1; }
+          flutter --no-version-check pub get --enforce-lockfile >"$root/logs/pub" 2>&1 || fail pub command-failed
+          echo 'Flutter locked dependency resolution passed'
+          flutter --no-version-check analyze --no-pub lib test >"$root/logs/analyze" 2>&1 || fail analyze command-failed
+          grep -q 'No issues found!' "$root/logs/analyze" || fail analyze missing-clean-analysis-summary
+          echo 'Flutter analysis passed; no issues'
+          flutter --no-version-check test --no-pub --reporter expanded >"$root/logs/test" 2>&1 || fail test command-failed
+          grep -Eq "\+${EXPECTED_FLUTTER_TESTS}: All tests passed!" "$root/logs/test" || fail test unexpected-test-count-or-summary
+          if grep -Eq '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+\+[0-9]+[[:space:]]+~[1-9][0-9]*([[:space:]]|:)' "$root/logs/test" || grep -Eq '[[:space:]]+[~][0-9]+:' "$root/logs/test"; then fail test test-skip-detected; fi
+          echo "Flutter ${EXPECTED_FLUTTER_TESTS} full tests passed without skips"
+          # The expanded parallel reporter may omit a particular test name even
+          # when all tests pass. Select the exact real-recording test directly
+          # instead of relying on its name appearing in the full reporter.
+          sample_test='real published English timing and 7 recording samples verify exact bytes'
+          test -n "${SCRIPTURE_RELEASE_FIXTURES:-}" || fail recording-test missing-recording-fixtures
+          test -n "${HAITIAN_AUDIO_FIXTURES:-}" || fail recording-test missing-recording-fixtures
+          for fixture in eng-gen1.mp3 eng-psa119.mp3 spa-gen1.mp3 spa-psa119.mp3 por-gen1.mp3 por-psa119.mp3 por-mat1.mp3 bsb-gen1-words.json bsb-timing-ot.json bsb-timing-nt.json; do
+            test -s "$SCRIPTURE_RELEASE_FIXTURES/$fixture" || fail recording-test missing-recording-fixtures
+          done
+          flutter --no-version-check test --no-pub --reporter expanded --name "^$sample_test$" test/scripture_test.dart >"$root/logs/recording-test" 2>&1 || fail recording-test command-failed
+          grep -Eq '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+\+1: All tests passed!' "$root/logs/recording-test" || fail recording-test unexpected-recording-test-count-or-summary
+          if grep -Eq '^[[:space:]]*[0-9]+:[0-9]+[[:space:]]+\+[0-9]+[[:space:]]+~[1-9][0-9]*([[:space:]]|:)' "$root/logs/recording-test" || grep -Eq '[[:space:]]+[~][0-9]+:' "$root/logs/recording-test"; then fail recording-test recording-test-skip-detected; fi
+          echo 'Explicit exact real recording-and-timing test: 1 passed, zero skipped (7 published recordings and 3 timing files)'
+          flutter --no-version-check build bundle --debug --target-platform=linux-x64 --no-pub >"$root/logs/bundle" 2>&1 || fail bundle command-failed
+          echo 'Flutter Linux debug bundle build passed'
+          python - <<'PY' > "$root/logs/bundle-integrity" 2>&1 || fail bundle-integrity bundle-integrity-failed
+          from pathlib import Path
+          import os
+          src=Path('sealed');out=Path('build/flutter_assets/sealed')
+          assert {p.name for p in src.glob('*.bin')}=={p.name for p in out.glob('*.bin')}
+          assert len(list(out.glob('*.bin')))==int(os.environ['EXPECTED_ORIGINALS'])+int(os.environ['EXPECTED_FAMILIES'])+2
+          assert all(p.read_bytes()==(out/p.name).read_bytes() for p in src.glob('*.bin'))
+          assert (out/(os.environ['SEALED_NAME']+'.bin')).is_file()
+          assert not list(Path('build/flutter_assets').rglob(os.environ['SEALED_NAME']))
+          assert not list(Path('build/flutter_assets').rglob('content'))
+          for p in Path('artwork').glob('*.webp'):
+              assert p.read_bytes()==(Path('build/flutter_assets/artwork')/p.name).read_bytes()
+          print('Verified exact Linux debug bundled seals and artwork, no raw source/content')
+          PY
+          grep -Fx 'Verified exact Linux debug bundled seals and artwork, no raw source/content' "$root/logs/bundle-integrity" || fail bundle-integrity bundle-integrity-failed
+      - name: Install locked browser test tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/bible-verify"
+          cd "$root/app/old/mobile"
+          npm ci --no-audit --no-fund >"$root/logs/npm" 2>&1 || { echo 'Locked npm dependencies failed'; exit 1; }
+          npx --no-install playwright install --with-deps chromium >"$root/logs/chromium" 2>&1 || { echo 'Pinned Playwright Chromium installation failed'; exit 1; }
+          # The verified reader's actual platform glyph tests require Malayalam and Arabic fonts.
+          # Restore the same Noto font prerequisite explicitly; do not mock font results.
+          sudo apt-get update >"$root/logs/font-install" 2>&1 || { echo 'Font package repository setup failed'; exit 1; }
+          sudo apt-get install -y --no-install-recommends fonts-noto-core fontconfig >>"$root/logs/font-install" 2>&1 || { echo 'Noto platform font installation failed'; exit 1; }
+          # Use byte-identical public Noto fonts from the exact Debian package
+          # verified against the successful recovered environment. Isolate
+          # fontconfig so runner-specific fallback fonts cannot change results.
+          mkdir -p "$root/fonts/cache"
+          curl -fsSL --retry 3 https://deb.debian.org/debian/pool/main/f/fonts-noto/fonts-noto-core_20201225-1_all.deb -o "$root/fonts/noto.deb" >"$root/logs/font-download" 2>&1 || { echo 'Pinned Noto archive download failed'; exit 1; }
+          printf '%s  %s\n' '58f4f0bb6720f919f92096b3508e1412a0f1544424ade6c5b5bf1eb694dd64ba' "$root/fonts/noto.deb" | sha256sum --check --status || { echo 'Pinned Noto archive SHA-256 mismatch'; exit 1; }
+          dpkg-deb -x "$root/fonts/noto.deb" "$root/fonts/extract" >"$root/logs/font-extract" 2>&1 || { echo 'Pinned Noto extraction failed'; exit 1; }
+          fontdir="$root/fonts/extract/usr/share/fonts/truetype/noto"
+          printf '%s  %s\n' '5433f4a642b4325aa169a55c4c6b8d1c4a45c4e08bcd9cbe72888229709a8f2d' "$fontdir/NotoSansMalayalam-Regular.ttf" '504d7407d86875acf7d04dfaa0fd7524d0b8797723bc4aa18022f29db25b0b6e' "$fontdir/NotoSansArabic-Regular.ttf" | sha256sum --check --status || { echo 'Pinned Malayalam/Arabic font SHA-256 mismatch'; exit 1; }
+          cat >"$root/fonts/fonts.conf" <<XML
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <dir>$fontdir</dir>
+            <cachedir>$root/fonts/cache</cachedir>
+            <alias><family>system-ui</family><prefer><family>Noto Sans</family></prefer></alias>
+            <alias><family>sans-serif</family><prefer><family>Noto Sans</family></prefer></alias>
+            <alias><family>serif</family><prefer><family>Noto Serif</family></prefer></alias>
+            <alias><family>monospace</family><prefer><family>Noto Sans Mono</family></prefer></alias>
+          </fontconfig>
+          XML
+          export FONTCONFIG_FILE="$root/fonts/fonts.conf"
+          fc-cache -f >"$root/logs/font-cache" 2>&1 || { echo 'Isolated font cache setup failed'; exit 1; }
+          fc-list :lang=ml family >"$root/logs/fonts-ml"
+          fc-list :lang=ar family >"$root/logs/fonts-ar"
+          grep -qi 'Malayalam' "$root/logs/fonts-ml" || { echo 'Isolated Malayalam font missing'; exit 1; }
+          grep -qi 'Arabic' "$root/logs/fonts-ar" || { echo 'Isolated Arabic font missing'; exit 1; }
+          echo 'Verified byte-identical Noto archive and Malayalam/Arabic fonts in isolated fontconfig'
+          # Use the exact same Chrome for Testing headless-shell build as the
+          # verified local Malayalam CDP glyph reproduction, not full Chromium.
+          mkdir -p "$root/browser"
+          curl -fsSL --retry 3 https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.34/linux64/chrome-headless-shell-linux64.zip -o "$root/browser/chrome.zip" >"$root/logs/browser-download" 2>&1 || { echo 'Pinned Chrome for Testing download failed'; exit 1; }
+          printf '%s  %s\n' '3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14' "$root/browser/chrome.zip" | sha256sum --check --status || { echo 'Pinned Chrome archive SHA-256 mismatch'; exit 1; }
+          unzip -q "$root/browser/chrome.zip" -d "$root/browser" >"$root/logs/browser-unzip" 2>&1 || { echo 'Pinned Chrome extraction failed'; exit 1; }
+          chrome="$root/browser/chrome-headless-shell-linux64/chrome-headless-shell"
+          printf '%s  %s\n' 'e11fc9ce65c96313476f7ee9844b6fb6a9220fb048693cfe9eee00acf4170a9f' "$chrome" | sha256sum --check --status || { echo 'Pinned Chrome executable SHA-256 mismatch'; exit 1; }
+          test -x "$chrome"
+          "$chrome" --version | grep -Fx 'Google Chrome for Testing 151.0.7922.34'
+          export CHROMIUM="$chrome" NODE_PATH="$root/app/old/mobile/node_modules"
+          node - <<'JS' >"$root/logs/font-cdp-preflight" 2>&1 || { grep -E '^CDP glyph preflight (Malayalam|Arabic): families=[0-9]+ matching-families=[0-9]+ matching-glyphs=[0-9]+ total-glyphs=[0-9]+$|^CDP preflight failed stage=(launch|page|content|layout|cdp|font-assert|close) category=(assertion|timeout|launch|type|unknown)$' "$root/logs/font-cdp-preflight" || true; echo 'Actual pinned-browser CDP platform glyph preflight failed'; exit 1; }
+          const fs=require('node:fs'),{chromium}=require('playwright'),assert=require('node:assert/strict');
+          let stage='launch';
+          (async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:['--no-sandbox']});try{
+          stage='page';const page=await browser.newPage(),css=fs.readFileSync('../assets/style.css','utf8')+fs.readFileSync('../assets/reader.css','utf8');
+          for(const [lang,text,pattern,minGlyphs,label] of [['ml-IN','ആദിയിൽ ദൈവം ആകാശവും ഭൂമിയും സൃഷ്ടിച്ചു.',/Malayalam/i,1,'Malayalam'],['ar','في البدء خلق الله السماوات والأرض.',/Arabic/i,2,'Arabic']]){
+          stage='content';await page.setContent('<html lang="en"><style>'+css+'</style><main class="scripture"><ol id="verses" lang="'+lang+'"><li><span>1</span> '+text+'</li></ol></main></html>');
+          stage='layout';await page.evaluate(()=>document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
+          stage='cdp';const cdp=await page.context().newCDPSession(page);await cdp.send('DOM.enable');await cdp.send('CSS.enable');
+          const doc=await cdp.send('DOM.getDocument'),node=await cdp.send('DOM.querySelector',{nodeId:doc.root.nodeId,selector:'#verses li:first-child'});
+          const result=await cdp.send('CSS.getPlatformFontsForNode',{nodeId:node.nodeId});
+          const matching=result.fonts.filter(f=>f.glyphCount>0&&pattern.test(f.familyName)),sum=arr=>arr.reduce((n,f)=>n+Math.max(0,Number(f.glyphCount)||0),0);
+          console.log('CDP glyph preflight '+label+': families='+result.fonts.length+' matching-families='+matching.length+' matching-glyphs='+sum(matching)+' total-glyphs='+sum(result.fonts));
+          stage='font-assert';assert(result.fonts.some(f=>f.glyphCount>=minGlyphs&&pattern.test(f.familyName)));await cdp.detach();
+          }
+          stage='close';console.log('Verified actual CDP Malayalam and Arabic glyph rendering in pinned headless shell');
+          }finally{await browser.close()}})().catch(e=>{const name=String(e?.name||''),message=String(e?.message||'');const category=/AssertionError/.test(name)?'assertion':/Timeout/.test(name)?'timeout':stage==='launch'?'launch':/TypeError/.test(name)?'type':'unknown';console.log('CDP preflight failed stage='+stage+' category='+category);process.exit(1)});
+          JS
+          grep -E '^CDP glyph preflight (Malayalam|Arabic): families=[0-9]+ matching-families=[0-9]+ matching-glyphs=[0-9]+ total-glyphs=[0-9]+$' "$root/logs/font-cdp-preflight"
+          grep -Fx 'Verified actual CDP Malayalam and Arabic glyph rendering in pinned headless shell' "$root/logs/font-cdp-preflight"
+          printf '%s\n' "CHROMIUM=$chrome" "NODE_PATH=$root/app/old/mobile/node_modules" "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
+          echo 'Locked npm, Playwright dependencies, exact Chrome and byte-identical isolated Noto fonts installed'
+      - name: Real generated animation and source and packaged reader regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/bible-verify"
+          cd "$root/app"
+          node --test test/*.test.mjs >"$root/logs/node" 2>&1 || { echo 'Node namespace/all-story animation tests failed'; exit 1; }
+          if [[ "$CHAPTER_ID" == *-FAMILY ]]; then expect="--family-expect=$CHAPTER_ID"; else expect="--expect=$CHAPTER_ID"; fi
+          node old/tests/chapters.test.cjs "$expect" >"$root/logs/new-chapter" 2>&1 || { echo 'Actual chapter archive playback failed'; exit 1; }
+          grep -Eq '^PASS [A-Z0-9-]+: [0-9]+ distinct scenes; [0-9]+ visibly animated, metadata/filter/transcript verified; no exceptions or external requests\.$' "$root/logs/new-chapter"
+          cat > "$root/visual.cjs" <<'JS'
+          const fs=require('node:fs'),crypto=require('node:crypto'),a=require('node:assert/strict'),{chromium}=require('playwright');
+          const key=Buffer.from(fs.readFileSync('lib/animation_key.dart','utf8').match(/'([^']+)'/)[1],'base64');
+          function unseal(name){const b=fs.readFileSync('sealed/'+name+'.bin');const d=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));d.setAAD(Buffer.from(name));d.setAuthTag(b.subarray(-16));return Buffer.concat([d.update(b.subarray(12,-16)),d.final()]).toString('utf8')}
+          (async()=>{const b=await chromium.launch({executablePath:process.env.CHROMIUM,args:['--no-sandbox']});try{const p=await b.newPage({viewport:{width:960,height:540}});await p.evaluate(()=>window.SceneList={postMessage:s=>window.sceneList=JSON.parse(s)});await p.setContent(unseal('canvas.html').replace('/*chapter*/',unseal(process.env.SEALED_NAME)));const ds=await p.evaluate(()=>window.sceneList.map(s=>s.duration));const distinct=new Set();for(let i=0;i<ds.length;i++){await p.evaluate(([i,t])=>window.sync(i,t,false),[i,ds[i]*0.22]);const first=await p.locator('#scene').evaluate(c=>c.toDataURL());await p.evaluate(([i,t])=>window.sync(i,t,false),[i,ds[i]*0.78]);const last=await p.locator('#scene').evaluate(c=>c.toDataURL());a.notEqual(first,last);distinct.add(last);await p.evaluate(([i,t])=>window.sync(i,t,false),[i,ds[i]*0.78]);a.equal(await p.locator('#scene').evaluate(c=>c.toDataURL()),last)}
+          a.equal(distinct.size,ds.length);await p.setViewportSize({width:390,height:844});await p.evaluate(()=>window.sync(0,0,false));a.equal(await p.locator('#ambient').isVisible(),true);a.equal(await p.locator('#scene').evaluate(c=>getComputedStyle(c).objectFit),'contain');console.log('Verified '+ds.length+' animated distinct sealed scenes and stable still frames; portrait/landscape renderer') }finally{await b.close()}})().catch(()=>process.exit(1));
+          JS
+          node "$root/visual.cjs" >"$root/logs/visual" 2>&1 || { echo 'Generated sealed visual verification failed'; exit 1; }
+          grep -Eq '^Verified [0-9]+ animated distinct sealed scenes and stable still frames; portrait/landscape renderer$' "$root/logs/visual"
+          python3 -u -m http.server 18743 --bind 127.0.0.1 --directory old >"$root/logs/gate-server" 2>&1 &
+          gate_server=$!
+          for attempt in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:18743/index.html >/dev/null 2>&1; then break; fi
+            sleep 0.1
+          done
+          curl -fsS http://127.0.0.1:18743/index.html >/dev/null
+          cat > "$root/gates.cjs" <<'JS'
+          const fs=require('node:fs'),path=require('node:path'),{pathToFileURL}=require('node:url'),a=require('node:assert/strict'),{chromium}=require('playwright');
+          let stage='init';const rows=JSON.parse(fs.readFileSync('assets/stories.json')),r=rows.find(x=>x.id===process.env.CHAPTER_ID);a(r);const age=Number(r.age.match(/^([0-9]+)/)[1]),base=path.resolve('old'),home='http://127.0.0.1:18743/index.html',chapter=new URL(r.path,home).href,fileChapter=pathToFileURL(path.resolve(base,r.path)).href;
+          (async()=>{const b=await chromium.launch({executablePath:process.env.CHROMIUM,args:['--no-sandbox']});try{stage='below-age-home';let p=await b.newPage();await p.addInitScript(age=>localStorage.setItem('little-bible-family-v1',JSON.stringify({mode:'hide',age})),age-1);await p.goto(home);a.equal(await p.locator('a[href="'+r.path+'"]').count(),0);stage='below-age-direct';await p.goto(chapter);await p.locator('#warning').waitFor();a.equal(await p.locator('#player').isVisible(),false);await p.close();
+          stage='equal-age-home';p=await b.newPage();await p.addInitScript(age=>localStorage.setItem('little-bible-family-v1',JSON.stringify({mode:'hide',age})),age);await p.goto(home);a.equal(await p.locator('a[href="'+r.path+'"]').count(),1);stage='equal-age-direct';await p.goto(chapter);await p.locator('#player').waitFor();if(r.originalId){a.equal(await p.locator('#source').count(),0);a(!(await p.locator('footer').textContent()).includes('Caregiver note:'))}await p.close();
+          stage='settings-pin';p=await b.newPage({viewport:{width:390,height:844}});await p.addInitScript(age=>{if(!localStorage.getItem('little-bible-family-v1'))localStorage.setItem('little-bible-family-v1',JSON.stringify({mode:'hide',age}))},age-1);await p.goto(home);await p.locator('#family-settings').click();await p.locator('input[name=mode][value=pin]').check();await p.locator('#new-pin').fill('2468');await p.locator('#settings-form button[type=submit]').click();stage='locked-home';await p.locator('a[href="'+r.path+'"][data-locked=true]').waitFor();stage='locked-direct';await p.goto(chapter);await p.locator('#warning form input').waitFor({timeout:30000});stage='wrong-pin';await p.locator('#warning form input').fill('9999');await p.locator('#warning form button').click();await p.locator('#warning form [role=status]').waitFor();a.equal(await p.locator('#player').isVisible(),false);stage='correct-pin';await p.locator('#warning form input').fill('2468');await p.locator('#warning form button').click();await p.locator('#player').waitFor();stage='unlocked-transcript';a(await p.locator('#transcript').isVisible());await p.close();stage='default-states';if(age>8){for(const raw of [null,'{invalid',JSON.stringify({mode:'pin',age:age-1})]){p=await b.newPage();await p.addInitScript(raw=>{if(raw===null)localStorage.removeItem('little-bible-family-v1');else localStorage.setItem('little-bible-family-v1',raw)},raw);await p.goto(chapter);await p.locator('#warning').waitFor();a.equal(await p.locator('#player').isVisible(),false);a.equal(await p.locator('#warning form input').count(),0);await p.close()}}stage='explicit-unrestricted';p=await b.newPage();await p.addInitScript(age=>localStorage.setItem('little-bible-family-v1',JSON.stringify({mode:'all',age})),age-1);await p.goto(chapter);await p.locator('#player').waitFor();await p.close();stage='file-direct-hide';p=await b.newPage();await p.addInitScript(age=>localStorage.setItem('little-bible-family-v1',JSON.stringify({mode:'hide',age})),age-1);await p.goto(fileChapter);await p.locator('#warning').waitFor();a.equal(await p.locator('#player').isVisible(),false);await p.close();console.log('Verified same-origin chapter age hide/show, direct route hide, wrong/correct PIN, transcript, default safeguards and file direct hide');}finally{await b.close()}})().catch(e=>{console.error('GATE_STAGE='+stage+' CATEGORY='+(e?.name==='TimeoutError'?'timeout':e?.name==='AssertionError'?'assertion':'other'));process.exit(1)});
+          JS
+          gate_rc=0
+          node "$root/gates.cjs" >"$root/logs/gates" 2>&1 || gate_rc=$?
+          kill "$gate_server" || true
+          wait "$gate_server" || true
+          if [ "$gate_rc" -ne 0 ]; then echo 'Exact chapter age/PIN verification failed'; grep -E '^GATE_STAGE=(init|below-age-home|below-age-direct|equal-age-home|equal-age-direct|settings-pin|locked-home|locked-direct|wrong-pin|correct-pin|unlocked-transcript|default-states|explicit-unrestricted|file-direct-hide) CATEGORY=(timeout|assertion|other)$' "$root/logs/gates" || true; exit 1; fi
+          grep -Fx 'Verified same-origin chapter age hide/show, direct route hide, wrong/correct PIN, transcript, default safeguards and file direct hide' "$root/logs/gates"
+          # Only fixed diagnostic labels and numeric test line/column may leave this runner.
+          cat > "$root/safe-diagnostic.py" <<'PY'
+          import re,sys
+          from pathlib import Path
+          surface,test,log=sys.argv[1:]
+          allowed={'player','reader','reader-bundled','native-recording','reader-omission','reader-source-notes','reader-verse-range','reader-arabic-notice','reader-haitian-audio'}
+          if surface not in {'source','packaged'} or test not in allowed:
+              print('Verification stage failed (diagnostic refused)')
+              sys.exit()
+          data=Path(log).read_text(errors='replace')
+          category='unknown error'
+          for label,pat in [('assertion failure',r'AssertionError|ERR_ASSERTION'),('timeout',r'TimeoutError|Timeout [0-9]+ms exceeded'),('type error',r'TypeError'),('reference error',r'ReferenceError'),('range error',r'RangeError'),('browser launch failure',r'browserType\.launch'),('file unavailable',r'ENOENT'),('syntax error',r'SyntaxError')]:
+              if re.search(pat,data): category=label;break
+          # Never echo exception text, stack paths, values, page DOM, assertion operands or raw logs.
+          loc=re.search(re.escape(test)+r'\.test\.cjs:(\d{1,5}):(\d{1,5})',data)
+          line=('; test line '+loc.group(1)+', column '+loc.group(2)) if loc else '; test location unavailable'
+          markers=['Russian','German','Tagalog','Italian','Swahili','Ukrainian','Igbo','Malayalam','Arabic']
+          seen=[m for m in markers if re.search(r'^'+m+r' platform fonts:',data,re.M)]
+          stage=('; last completed font check '+seen[-1]) if seen else '; no completed platform-font checkpoint'
+          print(f'{surface} {test} failed: {category}{line}{stage}')
+          PY
+          cd old
+          for test in player reader reader-bundled native-recording reader-omission reader-source-notes reader-verse-range reader-arabic-notice reader-haitian-audio; do
+            node "tests/$test.test.cjs" >"$root/logs/source-$test" 2>&1 || { python "$root/safe-diagnostic.py" source "$test" "$root/logs/source-$test"; exit 1; }
+          done
+          (cd mobile && node build.mjs && node smoke.mjs) >"$root/logs/package" 2>&1 || { echo 'Source package builder or smoke failed'; exit 1; }
+          for test in reader-bundled native-recording reader-omission reader-source-notes reader-verse-range reader-arabic-notice reader-haitian-audio; do
+            BIBLE_PACKAGE="$PWD/mobile/www" node "tests/$test.test.cjs" >"$root/logs/packaged-$test" 2>&1 || { python "$root/safe-diagnostic.py" packaged "$test" "$root/logs/packaged-$test"; exit 1; }
+          done
+          for surface in source packaged; do
+            grep -q 'Verified all 23780 publisher chapters and 622146 verse rows' "$root/logs/$surface-reader-bundled"
+            grep -q 'Haitian Genesis 1, Psalm 119 and Matthew 1 actual compressed bytes and playback' "$root/logs/$surface-native-recording"
+            grep -q 'eight malformed or unapproved sequences rejected' "$root/logs/$surface-reader-omission"
+            grep -q '19 recomputed-hash invalid variants rejected' "$root/logs/$surface-reader-source-notes"
+            grep -q '20 recomputed-hash invalid variants refused' "$root/logs/$surface-reader-verse-range"
+            grep -q 'Six independently rehashed Arabic' "$root/logs/$surface-reader-arabic-notice"
+            grep -q '13 recomputed-hash Haitian audio' "$root/logs/$surface-reader-haitian-audio"
+          done
+          echo 'Three Node checks, actual new chapter playback, sealed renderer, source and obfuscated package passed; 20 editions, 23780 chapters, 622146 canonical rows, ten real recordings, strict parental/voice and provenance regressions'
+      - name: Remove private source, logs and generated assets
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP:?}/bible-verify"
+          echo 'Private verification workspace removed; no raw source, keys, audio, screenshots or artifacts uploaded'
