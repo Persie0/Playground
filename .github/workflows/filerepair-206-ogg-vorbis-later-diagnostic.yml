@@ -1,0 +1,148 @@
+name: FileRepair 206 targeted private-source diagnostic
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-206-ogg-vorbis-later-diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr206-ogg-vorbis-later-diagnostic
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 99417d5a9a5a53ae63ebf87b52b6c62333d87e4f
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 99417d5a9a5a53ae63ebf87b52b6c62333d87e4f
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          rustup run 1.100.1 cargo build --locked > "$RUNNER_TEMP/fr-flutter-rust.log" 2>&1 || { echo "Rust bridge build failed"; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-flutter-rust.log" | sort -u || true; exit 1; }
+          test -s "$PWD/target/debug/librust_lib_repair.so"
+          echo "RUST_REPAIR_BRIDGE_LIB=$PWD/target/debug/librust_lib_repair.so" >> "$GITHUB_ENV"
+          echo 'Native test bridge compiled'
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Ensure real media preview verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! command -v clang >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg clang >/dev/null
+          fi
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("archive")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libarchive-dev >/dev/null
+          fi
+          python3 -c 'import ctypes,ctypes.util; ctypes.CDLL(ctypes.util.find_library("archive"))'
+          if ! command -v xz >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xz-utils >/dev/null
+          fi
+          command -v xz && command -v ffmpeg && command -v ffprobe && command -v clang
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("png16")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpng-dev >/dev/null
+          fi
+          python3 -c 'import ctypes,ctypes.util; assert ctypes.CDLL(ctypes.util.find_library("png16")).png_read_row'
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("FLAC")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libflac-dev >/dev/null
+          fi
+          python3 -c 'import ctypes,ctypes.util; assert ctypes.CDLL(ctypes.util.find_library("FLAC")).FLAC__stream_encoder_init_ogg_FILE'
+          if ! command -v unzip >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends unzip >/dev/null
+          fi
+          command -v unzip
+          python3 -c 'import ctypes,ctypes.util; p=ctypes.util.find_library("ogg"); assert p; l=ctypes.CDLL(p); assert l.ogg_page_checksum_set; print("Test libogg:",p)'
+          gzip --version
+          python3 -c 'import ctypes; z=ctypes.CDLL("libz.so.1"); assert z.deflateSetHeader and z.deflateInit2_; z.zlibVersion.restype=ctypes.c_char_p; print("Test zlib:", z.zlibVersion().decode())'
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("wavpack")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libwavpack-dev >/dev/null
+          fi
+          python3 - <<'PY'
+          import ctypes,ctypes.util
+          lib=ctypes.CDLL(ctypes.util.find_library("wavpack"))
+          lib.WavpackGetLibraryVersionString.restype=ctypes.c_char_p
+          version=lib.WavpackGetLibraryVersionString().decode()
+          print("Test WavPack encoder:",version)
+          assert version.startswith(("5.8.","5.9.")) and lib.WavpackSetConfiguration64
+          PY
+      - name: Install pinned test-only Pillow with independent BigTIFF support
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import platform,sys; assert platform.machine()=="x86_64" and platform.python_implementation()=="CPython" and sys.version_info[:2] in [(3,12),(3,13),(3,14)]; print("Test Python:",platform.python_version())'
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/filerepair-test-python"
+          printf '%s\n' 'Pillow==13.0.0 --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582 --hash=sha256:e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d' > "$RUNNER_TEMP/pillow-test-requirement.txt"
+          "$RUNNER_TEMP/filerepair-test-python/bin/python3" -m pip install --ignore-installed --only-binary=:all: --no-deps --require-hashes -r "$RUNNER_TEMP/pillow-test-requirement.txt"
+          "$RUNNER_TEMP/filerepair-test-python/bin/python3" - <<'PY'
+          from PIL import features, __version__
+          import ctypes,ctypes.util
+          assert __version__ == '13.0.0' and features.check('libtiff')
+          lib = ctypes.CDLL(ctypes.util.find_library('tiff'))
+          assert lib.TIFFScanlineSize64 and lib.TIFFReadScanline
+          print("Pinned Pillow and independent system libtiff available")
+          PY
+          echo "$RUNNER_TEMP/filerepair-test-python/bin" >> "$GITHUB_PATH"
+      - name: Diagnose actual bridge and widget tests without exposing source
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile >"$RUNNER_TEMP/fr-diag-pub" 2>&1
+          flutter gen-l10n >"$RUNNER_TEMP/fr-diag-l10n" 2>&1
+          set +e
+          flutter test --machine --concurrency=1 test/path_ogg_vorbis_later_bridge_test.dart test/path_recovery_widget_test.dart >"$RUNNER_TEMP/fr-diag.jsonl" 2>&1
+          code=$?
+          set -e
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib,re
+          def h(value): return hashlib.sha256(value.encode()).hexdigest()
+          events=[]
+          for line in (pathlib.Path(os.environ['RUNNER_TEMP'])/'fr-diag.jsonl').read_text(errors='replace').splitlines():
+              try:
+                  v=json.loads(line)
+                  if isinstance(v,dict): events.append(v)
+              except (ValueError,TypeError): pass
+          names={e.get('test',{}).get('id'):e.get('test',{}) for e in events if e.get('type')=='testStart'}
+          for e in events:
+              if e.get('type')=='testDone' and not e.get('hidden') and e.get('result')!='success':
+                  t=names.get(e.get('testID'),{})
+                  print('Private failure name fingerprint:',h(str(t.get('name',''))),'line:',t.get('line') if isinstance(t.get('line'),int) else 0,'column:',t.get('column') if isinstance(t.get('column'),int) else 0)
+              if e.get('type')!='error': continue
+              error=str(e.get('error',''));stack=str(e.get('stackTrace',''))
+              labels=[('timeout',r'(?i)timeout|timed out'),('async-zone',r'(?i)async|zone|fakeasync'),('assertion',r'(?i)expected:|assertion|TestFailure'),('missing-file',r'(?i)file.*not found|filesystemexception|no such file'),('format',r'(?i)formatexception|invalid format'),('type',r'(?i)typeerror|type .* not a subtype'),('state',r'(?i)stateerror|bad state'),('decoder',r'(?i)ffmpeg|ffprobe|decoder'),('widget',r'(?i)widget|finder')]
+              tags=[label for label,pat in labels if re.search(pat,error)]
+              matches=re.findall(r'(?:test|lib)/([A-Za-z0-9_./-]+\.dart):(\d{1,5})(?::(\d{1,5}))?',stack+'\n'+error)
+              print('Private error fingerprint:',h(error),'categories:',','.join(tags) or 'other')
+              for file,line,col in matches[:5]: print('Private stack file fingerprint:',h(file),'line:',line,'column:',col or 0)
+          print('Machine test done:',any(e.get('type')=='done' for e in events))
+          PY
+          rm -f "$RUNNER_TEMP/fr-diag.jsonl" "$RUNNER_TEMP/fr-diag-pub" "$RUNNER_TEMP/fr-diag-l10n"
+          exit "$code"
