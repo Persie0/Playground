@@ -1,0 +1,219 @@
+name: FileRepair 192 RGBA16 PNG IHDR dimension private-source Flutter verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-192-rgba16-png-full-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr192-rgba16-png-full-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: e2a9fac3ac94e7f46ad46f45d0aa7880b36ad8c7
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = e2a9fac3ac94e7f46ad46f45d0aa7880b36ad8c7
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          rustup run 1.100.1 cargo build --locked > "$RUNNER_TEMP/fr-flutter-rust.log" 2>&1 || { echo "Rust bridge build failed"; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-flutter-rust.log" | sort -u || true; exit 1; }
+          curl --fail --silent --show-error --retry 3 https://static.crates.io/crates/bzip2/bzip2-0.6.1.crate -o "$RUNNER_TEMP/bzip2-0.6.1.crate"
+          curl --fail --silent --show-error --retry 3 https://static.crates.io/crates/libbz2-rs-sys/libbz2-rs-sys-0.2.8.crate -o "$RUNNER_TEMP/libbz2-rs-sys-0.2.8.crate"
+          python3 ../../tools/refresh_rust_bzip2_licenses.py --check --bzip2 "$RUNNER_TEMP/bzip2-0.6.1.crate" --backend "$RUNNER_TEMP/libbz2-rs-sys-0.2.8.crate"
+          rm -f "$RUNNER_TEMP/bzip2-0.6.1.crate" "$RUNNER_TEMP/libbz2-rs-sys-0.2.8.crate"
+          rustup run 1.100.1 cargo test --locked large_file_ > "$RUNNER_TEMP/fr-audit-native-focused.log" 2>&1 || { echo 'Focused native large-file tests failed'; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-audit-native-focused.log" | sort -u || true; exit 1; }
+          grep -E '^test result: ok\. [0-9]+ passed; [0-9]+ failed;' "$RUNNER_TEMP/fr-audit-native-focused.log"
+          rustup run 1.100.1 cargo test --locked path_repair_ > "$RUNNER_TEMP/fr-path-focused.log" 2>&1 || { echo 'Focused native path tests failed'; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-path-focused.log" | sort -u || true; exit 1; }
+          grep -E '^test result: ok\. [0-9]+ passed; [0-9]+ failed;' "$RUNNER_TEMP/fr-path-focused.log"
+          rustup run 1.100.1 cargo test --locked --all-targets > "$RUNNER_TEMP/fr-flutter-rust-tests.log" 2>&1 || { echo 'Rust regression suite failed'; exit 1; }
+          python3 -m unittest discover -s ../../tools -p test_verify_repair_regressions.py > "$RUNNER_TEMP/fr-flutter-guard.log" 2>&1
+          grep -E '^Ran [0-9]+ tests? in |^OK$' "$RUNNER_TEMP/fr-flutter-guard.log"
+          python3 ../../tools/verify_repair_regressions.py "$RUNNER_TEMP/fr-flutter-rust-tests.log"
+          python3 - <<'PY'
+          import os,re,pathlib
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'fr-flutter-rust-tests.log').read_text(errors='replace')
+          rows=re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;',s)
+          totals=[sum(int(r[i]) for r in rows) for i in range(3)]
+          print('Rust total passed/failed/ignored:',*totals)
+          assert totals[0]>=764 and totals[1]==0
+          PY
+          test -s "$PWD/target/debug/librust_lib_repair.so"
+          echo "RUST_REPAIR_BRIDGE_LIB=$PWD/target/debug/librust_lib_repair.so" >> "$GITHUB_ENV"
+          echo 'Native test bridge compiled'
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Ensure real media preview verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! command -v clang >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg clang >/dev/null
+          fi
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("archive")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libarchive-dev >/dev/null
+          fi
+          python3 -c 'import ctypes,ctypes.util; ctypes.CDLL(ctypes.util.find_library("archive"))'
+          if ! command -v xz >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xz-utils >/dev/null
+          fi
+          command -v xz && command -v ffmpeg && command -v ffprobe && command -v clang
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("png16")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libpng-dev >/dev/null
+          fi
+          python3 -c 'import ctypes,ctypes.util; assert ctypes.CDLL(ctypes.util.find_library("png16")).png_read_row'
+      - name: Install pinned test-only Pillow with independent BigTIFF support
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import platform,sys; assert platform.machine()=="x86_64" and platform.python_implementation()=="CPython" and sys.version_info[:2] in [(3,12),(3,13),(3,14)]; print("Test Python:",platform.python_version())'
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/filerepair-test-python"
+          printf '%s\n' 'Pillow==13.0.0 --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582 --hash=sha256:e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d' > "$RUNNER_TEMP/pillow-test-requirement.txt"
+          "$RUNNER_TEMP/filerepair-test-python/bin/python3" -m pip install --ignore-installed --only-binary=:all: --no-deps --require-hashes -r "$RUNNER_TEMP/pillow-test-requirement.txt"
+          "$RUNNER_TEMP/filerepair-test-python/bin/python3" - <<'PY'
+          from PIL import features, __version__
+          import ctypes,ctypes.util
+          assert __version__ == '13.0.0' and features.check('libtiff')
+          lib = ctypes.CDLL(ctypes.util.find_library('tiff'))
+          assert lib.TIFFScanlineSize64 and lib.TIFFReadScanline
+          print("Pinned Pillow and independent system libtiff available")
+          PY
+          echo "$RUNNER_TEMP/filerepair-test-python/bin" >> "$GITHUB_PATH"
+      - name: Verify localization and actual Flutter tests
+        working-directory: source
+        shell: bash
+        run: |
+          set +e
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/fr-flutter-pub.log" 2>&1
+          prc=$?
+          if [ "$prc" != 0 ]; then
+            echo "Flutter dependency resolution exit = $prc"
+            exit "$prc"
+          fi
+          flutter gen-l10n > "$RUNNER_TEMP/fr-flutter-l10n.log" 2>&1
+          lrc=$?
+          git diff --quiet -- lib/l10n pubspec.lock
+          drc=$?
+          flutter analyze --no-fatal-infos --no-fatal-warnings > "$RUNNER_TEMP/fr-flutter-analysis.log" 2>&1
+          arc=$?
+          flutter test --machine --concurrency=1 test/large_input_bridge_integration_test.dart test/large_input_widget_test.dart test/repair_input_test.dart test/large_preview_test.dart test/large_media_preview_test.dart test/native_path_bridge_integration_test.dart test/path_recovery_widget_test.dart test/streamed_recovery_export_test.dart test/path_database_preview_test.dart test/path_media_output_test.dart test/rf64_path_bridge_test.dart test/archive_preview_names_test.dart test/path_zip_bridge_test.dart test/path_flac_bridge_test.dart test/path_iso_bridge_test.dart test/path_jpeg_bridge_test.dart test/path_matroska_bridge_test.dart test/path_mp3_bridge_test.dart test/path_bmp_bridge_test.dart test/bmp_path_preview_test.dart test/path_ogg_flac_bridge_test.dart test/path_tiff_bridge_test.dart test/tiff_path_preview_test.dart test/path_gzip_bridge_test.dart test/path_avi_bridge_test.dart test/path_pdf_bridge_test.dart test/path_gif_bridge_test.dart test/path_webp_bridge_test.dart test/path_psd_bridge_test.dart test/path_ogg_opus_bridge_test.dart test/path_zip_descriptor_bridge_test.dart test/path_zip64_bridge_test.dart test/path_ogg_vorbis_bridge_test.dart test/path_aiff_bridge_test.dart test/path_tar_bridge_test.dart test/path_flv_bridge_test.dart test/path_wavpack_bridge_test.dart test/path_seven_zip_bridge_test.dart test/path_rar5_bridge_test.dart test/path_xz_bridge_test.dart test/path_cab_bridge_test.dart test/path_bzip2_bridge_test.dart test/path_rgb16_png_bridge_test.dart test/path_zip64_deflate_bridge_test.dart test/path_flac_count_bridge_test.dart test/path_bigtiff_bridge_test.dart test/path_sqlite_page_size_bridge_test.dart test/path_jpeg_sof_bridge_test.dart test/path_rgba16_png_bridge_test.dart > "$RUNNER_TEMP/fr-flutter-focused.jsonl" 2>&1
+          frc=$?
+          flutter test --machine --concurrency=1 > "$RUNNER_TEMP/fr-flutter-full.jsonl" 2>&1
+          trc=$?
+          set -e
+          echo "Flutter localization/generation/analyze/focused/full exit codes: $lrc/$drc/$arc/$frc/$trc"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib,re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('l10n','analysis'):
+              lines=(root/f'fr-flutter-{name}.log').read_text(errors='replace').splitlines()
+              for line in lines:
+                  if re.search(r'\b(error|warning)\b', line, re.I):
+                      print(name,'diagnostic fingerprint:',hashlib.sha256(line.encode()).hexdigest())
+          events=[]
+          for line in (root/'fr-flutter-full.jsonl').read_text(errors='replace').splitlines():
+              try:
+                  x=json.loads(line)
+                  if isinstance(x,dict): events.append(x)
+                  elif isinstance(x,list): events.extend(v for v in x if isinstance(v,dict))
+              except (ValueError,TypeError): pass
+          result=[e for e in events if e.get('type')=='done']
+          tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+          counts={k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')}
+          print('Full Flutter result:',counts,'skipped:',sum(e.get('skipped',False) for e in tests),'completed:',bool(result),'success:',result[-1].get('success') if result else False)
+          names={e['test']['id']: e['test']['name'] for e in events if e.get('type')=='testStart' and isinstance(e.get('test'),dict)}
+          for e in tests:
+              if e.get('result')!='success':
+                  print('Test failure name fingerprint:',hashlib.sha256(names.get(e.get('testID'),'').encode()).hexdigest(),e.get('result'))
+          for e in events:
+              if e.get('type')=='error':
+                  print('Test error fingerprint:',hashlib.sha256(str(e.get('error')).encode()).hexdigest())
+          assert result and result[-1].get('success') and counts['success']>=345 and counts['failure']==counts['error']==0
+          focused=[]
+          for line in (root/'fr-flutter-focused.jsonl').read_text(errors='replace').splitlines():
+              try:
+                  x=json.loads(line)
+                  if isinstance(x,dict): focused.append(x)
+              except (ValueError,TypeError): pass
+          fd=[e for e in focused if e.get('type')=='done']
+          ft=[e for e in focused if e.get('type')=='testDone' and not e.get('hidden')]
+          print('Large-file focused tests:',len(ft),'skipped:',sum(e.get('skipped',False) for e in ft),'success:',fd[-1].get('success') if fd else False)
+          assert fd and fd[-1].get('success') and len(ft)>=206 and all(e.get('result')=='success' and not e.get('skipped',False) for e in ft)
+          PY
+          test "$lrc" = 0 && test "$drc" = 0 && test "$arc" = 0 && test "$frc" = 0 && test "$trc" = 0
+
+  ios-simulator:
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: e2a9fac3ac94e7f46ad46f45d0aa7880b36ad8c7
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Compile unsigned iOS simulator app and native path export bridge
+        working-directory: source
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1'
+          CARGO_BUILD_JOBS: '2'
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = e2a9fac3ac94e7f46ad46f45d0aa7880b36ad8c7
+          xcodebuild -version
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          rustup target add --toolchain 1.100.1 aarch64-apple-ios-sim x86_64-apple-ios >/dev/null 2>&1
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/fr-ios-pub.log" 2>&1
+          flutter gen-l10n > "$RUNNER_TEMP/fr-ios-l10n.log" 2>&1
+          set +e
+          flutter build ios --simulator --debug --no-codesign --no-pub > "$RUNNER_TEMP/fr-ios-build.log" 2>&1
+          code=$?
+          set -e
+          echo "Unsigned iOS simulator build exit: $code"
+          if test "$code" != 0; then
+            python3 - <<'PY'
+          import hashlib,os,pathlib,re
+          for line in (pathlib.Path(os.environ['RUNNER_TEMP'])/'fr-ios-build.log').read_text(errors='replace').splitlines():
+              if re.search(r'\b(error|failed|fatal)\b',line,re.I):
+                  print('Build diagnostic fingerprint:',hashlib.sha256(line.encode()).hexdigest())
+          PY
+            exit "$code"
+          fi
+          test -d build/ios/iphonesimulator/Runner.app
+          echo 'Unsigned iOS simulator application built; no device signing or publication performed.'
