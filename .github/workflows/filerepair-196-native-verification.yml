@@ -1,0 +1,48 @@
+name: FileRepair 196 GREEN private-source verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-196-native-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr196-native-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 075222f1cf4abee7accb85d81172b452ea695ca4
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 075222f1cf4abee7accb85d81172b452ea695ca4
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          rustup run 1.100.1 cargo test --locked path_repair_zip64_multi_stored_deflate_59_mib_restores_single_original_count_bit -- --nocapture > "$RUNNER_TEMP/fr196-native.log" 2>&1 || { echo 'Targeted native multi-member ZIP64 directory count test failed'; exit 1; }
+          python3 - <<'PY'
+          import os,pathlib,re
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'fr196-native.log').read_text(errors='replace')
+          assert re.search(r'test result: ok\. 1 passed; 0 failed;',s), 'Expected genuine targeted regression pass'
+          print('GREEN verified: exact targeted multi-member ZIP64 directory count path regression passed.')
+          PY
+      - name: Remove private test logs
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/fr196-native.log"
