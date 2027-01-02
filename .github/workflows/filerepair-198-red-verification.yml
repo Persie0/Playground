@@ -1,0 +1,53 @@
+name: FileRepair 198 RED private-source verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-198-red-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr198-red-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 1d57dccf3afce321deaea071385fb72c4f75e7b8
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1d57dccf3afce321deaea071385fb72c4f75e7b8
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          set +e
+          rustup run 1.100.1 cargo test --locked path_repair_wavpack_v5_67_mib_restores_single_original_block_index_bit -- --nocapture > "$RUNNER_TEMP/fr198-red.log" 2>&1
+          rc=$?
+          set -e
+          test "$rc" -ne 0
+          python3 - <<'PY'
+          import os,pathlib,re
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'fr198-red.log').read_text(errors='replace')
+          assert re.search(r'test .*path_repair_wavpack_v5_67_mib_restores_single_original_block_index_bit \.\.\. FAILED',s), 'Expected targeted test failure, not a build error'
+          assert re.search(r'test result: FAILED\. 0 passed; 1 failed;',s) and 'PATH_INTEGRITY' in s, 'Expected old WavPack original index geometry integrity failure'
+          print('RED verified: exact targeted WavPack original block index path regression failed on the old route.')
+          PY
+      - name: Remove private test logs
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/fr198-red.log"
