@@ -1,0 +1,111 @@
+name: FileRepair 186 BigTIFF targeted diagnosis
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/filerepair-186-bigtiff-diagnostic-verification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: filerepair-pr186-bigtiff-diagnostic-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout exact private candidate without publishing source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Persie0/filerepairapp
+          ref: 9bbfa6f21907a54dc1c26a2dfb7d0e4001a52844
+          token: ${{ secrets.PRIVATE_REPO_TOKEN || secrets.GH_TOKEN || secrets.GH_RELEASE_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source identity and compile native test bridge
+        working-directory: source
+        env:
+          LIBSQLITE3_FLAGS: SQLITE_ENABLE_DBPAGE_VTAB
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 9bbfa6f21907a54dc1c26a2dfb7d0e4001a52844
+          rustup toolchain install 1.100.1 --profile minimal >/dev/null 2>&1
+          cd rust_repair_bridge/rust
+          rustup run 1.100.1 cargo build --locked > "$RUNNER_TEMP/fr-flutter-rust.log" 2>&1 || { echo "Rust bridge build failed"; grep -oE '^error\[E[0-9]+\]' "$RUNNER_TEMP/fr-flutter-rust.log" | sort -u || true; exit 1; }
+          test -s "$PWD/target/debug/librust_lib_repair.so"
+          echo "RUST_REPAIR_BRIDGE_LIB=$PWD/target/debug/librust_lib_repair.so" >> "$GITHUB_ENV"
+          echo 'Native test bridge compiled'
+      - name: Set up pinned Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - name: Ensure real media preview verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! command -v clang >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg clang >/dev/null
+          fi
+          if ! python3 -c 'import ctypes.util; assert ctypes.util.find_library("archive")'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libarchive-dev >/dev/null
+          fi
+          python3 -c 'import ctypes,ctypes.util; ctypes.CDLL(ctypes.util.find_library("archive"))'
+          if ! command -v xz >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xz-utils >/dev/null
+          fi
+          command -v xz && command -v ffmpeg && command -v ffprobe && command -v clang
+      - name: Diagnose exact BigTIFF Flutter regression
+        working-directory: source
+        shell: bash
+        run: |
+          set -e
+          python3 - <<'PY'
+          import ctypes.util,importlib.util
+          print('Pillow available:',importlib.util.find_spec('PIL') is not None)
+          if importlib.util.find_spec('PIL'):
+              import PIL
+              print('Pillow version:',PIL.__version__)
+          print('libtiff available:',ctypes.util.find_library('tiff') is not None)
+          PY
+          flutter pub get --enforce-lockfile > "$RUNNER_TEMP/fr-flutter-pub.log" 2>&1
+          set +e
+          flutter test --machine --concurrency=1 test/path_bigtiff_bridge_test.dart test/path_recovery_widget_test.dart > "$RUNNER_TEMP/fr-bigtiff-diagnostic.jsonl" 2>&1
+          rc=$?
+          set -e
+          echo "Targeted Flutter exit: $rc"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib,re
+          events=[]
+          for line in (pathlib.Path(os.environ['RUNNER_TEMP'])/'fr-bigtiff-diagnostic.jsonl').read_text(errors='replace').splitlines():
+              try:
+                  x=json.loads(line)
+                  if isinstance(x,dict): events.append(x)
+              except (ValueError,TypeError): pass
+          names={e['test']['id']: e['test']['name'] for e in events if e.get('type')=='testStart' and isinstance(e.get('test'),dict)}
+          tests=[e for e in events if e.get('type')=='testDone' and not e.get('hidden')]
+          print('Targeted test result:',{k:sum(e.get('result')==k for e in tests) for k in ('success','failure','error')},'skipped:',sum(bool(e.get('skipped')) for e in tests))
+          for e in tests:
+              if e.get('result')!='success': print('Test failure name fingerprint:',hashlib.sha256(names.get(e.get('testID'),'').encode()).hexdigest())
+          for e in events:
+              if e.get('type')=='error':
+                  msg=str(e.get('error'))
+                  print('Test error fingerprint:',hashlib.sha256(msg.encode()).hexdigest())
+                  for marker in ('ModuleNotFoundError','No module named','PIL','libtiff','TIFFOpen','Traceback','AssertionError','Expected: not null','Actual: <null>','Invalid argument','PATH_UNSUPPORTED','PATH_INTEGRITY','TimeoutException','BigTIFF','RangeError','SIGSEGV','ProcessException'):
+                      if marker.lower() in msg.lower(): print('Error category:',marker)
+                  # Filename and line numbers only, never raw private source/test transcript.
+                  for loc in re.findall(r'(?:path_bigtiff_bridge_test|path_recovery_widget_test|image_preview)\.dart\s+\d+:\d+',str(e.get('stackTrace',''))):
+                      print('Stack location:',loc)
+          PY
+          exit "$rc"
+      - name: Remove private diagnostic logs
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fr-bigtiff-diagnostic.jsonl" "$RUNNER_TEMP/fr-flutter-pub.log"
